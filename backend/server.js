@@ -30,7 +30,23 @@ app.get('/health', (req, res) => res.json({ ok: true, port: PORT }));
 // ── Auto-start Python Flask backend ──────────────────────────────────────────
 function startPythonBackend() {
   const pyScript = path.resolve(__dirname, '..', 'server.py');
-  const py = spawn('py', [pyScript], {
+
+  // Determine Python executable: prefer a project venv, then PYTHON env, then system python3
+  const fs = require('fs');
+  const venvPyPosix = path.resolve(__dirname, '..', '.venv', 'bin', 'python');
+  const venvPyWin = path.resolve(__dirname, '..', '.venv', 'Scripts', 'python.exe');
+  const envPython = process.env.PYTHON || process.env.PY;
+  let pyCmd = envPython || 'python3';
+
+  if (fs.existsSync(venvPyPosix)) {
+    pyCmd = venvPyPosix;
+  } else if (fs.existsSync(venvPyWin)) {
+    pyCmd = venvPyWin;
+  }
+
+  console.log(`🧰  Starting Python backend with: ${pyCmd} ${pyScript}`);
+
+  const py = spawn(pyCmd, [pyScript], {
     cwd: path.resolve(__dirname, '..'),
     stdio: ['ignore', 'pipe', 'pipe'],
   });
