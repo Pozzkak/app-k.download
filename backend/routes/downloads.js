@@ -3,7 +3,7 @@ const router = require('express').Router();
 const fetch = require('node-fetch');
 const db = require('../db');
 
-const FLASK = 'http://localhost:5000';
+const FLASK = process.env.FLASK_URL || 'http://127.0.0.1:5000';
 
 /** Safely fetch from Flask server and handle non-JSON (HTML 500/404) responses gracefully */
 async function fetchFlaskJson(url, options = {}) {

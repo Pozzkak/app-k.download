@@ -1,16 +1,22 @@
 // i18n.js — English & Khmer translations
+// i18n.js — English & Khmer translations for Universal Video Downloader
 export const translations = {
   en: {
     // Hero
-    badge:       'Fast, Free & Private YouTube Converter',
-    heroTitle:   'Download YouTube to',
-    heroSub:     'Convert videos instantly in HD quality directly to your phone or computer.',
+    badge:       'Universal Video & Audio Downloader · 1000+ Sites Supported',
+    heroTitle:   'Download Any Video to',
+    heroSub:     'Verify & download videos instantly from YouTube, TikTok, Facebook, Instagram, X/Twitter, Reddit, and any website or direct link in HD quality.',
+
+    // Platforms
+    supportedPlatforms: 'Supported Sites & Platforms:',
+    anyWebsite:  'Any Website / Direct Link',
 
     // Input / controls
-    urlPlaceholder: 'Paste YouTube link here (e.g. https://youtu.be/...)',
+    urlPlaceholder: 'Paste link from YouTube, TikTok, Facebook, Instagram, or any website...',
     paste:       'Paste',
-    verifyUrl:   'Verify URL',
+    verifyUrl:   'Verify Link',
     verifying:   'Verifying…',
+    verified:    'Link Verified',
 
     // Mode tabs
     videoMp4:    'Video (MP4)',
@@ -25,27 +31,28 @@ export const translations = {
     startDownload:  'Start Download',
     processing:     'Processing Stream…',
     saveToDevice:   'Save File to Device',
+    enterUrlError:  'Please enter a valid video link from any website.',
 
     // Nav
     about:       'About',
     contact:     'Contact',
 
     // Footer
-    fastDownloads: 'Fast Downloads',
-    localPrivate:  'Local & Private',
-    freeToUse:     'Free to Use',
-    footerCopy:    'YT Downloader · Built with yt-dlp & FFmpeg · For personal use only',
+    fastDownloads: 'Ultra Fast Downloads',
+    localPrivate:  '100% Private & Secure',
+    freeToUse:     'Free & Unlimited',
+    footerCopy:    'Universal Video Downloader · Built with yt-dlp & FFmpeg · For personal use only',
 
     // About modal
-    aboutProject:   'About this project',
-    aboutDesc:      'K99-YT Downloader is a fast, free, and private tool to download YouTube videos as MP4 or audio as MP3 directly to your device. Built for personal use, prioritizing privacy — no data is stored or logged.',
+    aboutProject:   'About Universal Downloader',
+    aboutDesc:      'A powerful, ultra-fast, and private tool to verify and download videos or extract audio from YouTube, TikTok, Facebook, Instagram, Twitter/X, Reddit, Vimeo, and thousands of other websites or direct video links directly to your device. No registration or logs required.',
     techStack:      'Tech Stack',
-    version:        'Version 1.0.0 · For personal use only',
+    version:        'Version 2.0.0 · Universal Web Downloader',
     features: [
-      { title: 'Fast Downloads',      desc: 'yt-dlp backend with FFmpeg merging for highest speed.' },
-      { title: 'Private by Design',   desc: 'Files are streamed directly to your device and auto-deleted from the server.' },
-      { title: 'No Storage on Server',desc: 'Temporary server files are purged automatically after download.' },
-      { title: 'Works Anywhere',      desc: 'Deploy on Ubuntu with Nginx — access from any phone or PC.' },
+      { title: 'Universal Support',   desc: 'Download from YouTube, TikTok, Facebook, Instagram, Reddit, X, and 1000+ websites.' },
+      { title: 'Instant Verification',desc: 'Live video metadata analysis, preview, and resolution extraction before download.' },
+      { title: 'Private & Secure',    desc: 'Files are processed on the fly and auto-purged from server storage.' },
+      { title: 'Ultra High Quality',  desc: 'Extract up to 4K/1080p Full HD MP4 or 320 kbps Studio Quality MP3.' },
     ],
 
     // Contact modal
@@ -58,22 +65,28 @@ export const translations = {
     msgPlaceholder:  'Write your message here…',
     orEmail:         'Or email directly:',
     sendBtn:         'Send Message',
-    openingEmail:    'Opening your email client…',
-    emailPrefilled:  'Your default mail app should open with the message pre-filled.',
+    sending:         'Sending…',
+    messageSentTitle:'Message Sent Successfully!',
+    messageSentDesc: 'Thank you for reaching out! Your message has been sent to khievsokkakrona@gmail.com.',
     close:           'Close',
   },
 
   kh: {
     // Hero
-    badge:       'ទាញយក YouTube ដ៏រហ័ស ឥតគិតថ្លៃ និងឯកជន',
-    heroTitle:   'ទាញយក YouTube ទៅ',
-    heroSub:     'បំប្លែងវីដេអូភ្លាមៗក្នុងគុណភាព HD ដោយផ្ទាល់ទៅទូរស័ព្ទ ឬកុំព្យូទ័ររបស់អ្នក។',
+    badge:       'កម្មវិធីទាញយកវីដេអូ និងសំឡេងទូទៅ · គាំទ្រជាង 1000+ វេបសាយ',
+    heroTitle:   'ទាញយកវីដេអូគ្រប់ប្រភេទទៅ',
+    heroSub:     'ផ្ទៀងផ្ទាត់ និងទាញយកវីដេអូភ្លាមៗពី YouTube, TikTok, Facebook, Instagram, X/Twitter, Reddit ឬវេបសាយណាក៏បានក្នុងកម្រិត HD ទៅកាន់ឧបករណ៍របស់អ្នក។',
+
+    // Platforms
+    supportedPlatforms: 'វេបសាយ និងបណ្ដាញសង្គមដែលគាំទ្រ៖',
+    anyWebsite:  'គ្រប់វេបសាយ / តំណផ្ទាល់',
 
     // Input / controls
-    urlPlaceholder: 'បិទភ្ជាប់តំណ YouTube ទីនេះ (ឧ. https://youtu.be/...)',
+    urlPlaceholder: 'បិទភ្ជាប់តំណពី YouTube, TikTok, Facebook, Instagram ឬវេបសាយណាក៏បាន...',
     paste:       'បិទភ្ជាប់',
-    verifyUrl:   'ផ្ទៀងផ្ទាត់ URL',
+    verifyUrl:   'ផ្ទៀងផ្ទាត់តំណ',
     verifying:   'កំពុងផ្ទៀងផ្ទាត់…',
+    verified:    'តំណផ្ទៀងផ្ទាត់ជោគជ័យ',
 
     // Mode tabs
     videoMp4:    'វីដេអូ (MP4)',
@@ -88,27 +101,28 @@ export const translations = {
     startDownload:  'ចាប់ផ្ដើមទាញយក',
     processing:     'កំពុងដំណើរការ…',
     saveToDevice:   'រក្សាទុកឯកសារ',
+    enterUrlError:  'សូមបញ្ចូលតំណវីដេអូត្រឹមត្រូវពីវេបសាយណាមួយ។',
 
     // Nav
     about:       'អំពី',
     contact:     'ទំនាក់ទំនង',
 
     // Footer
-    fastDownloads: 'ទាញយករហ័ស',
-    localPrivate:  'មូលដ្ឋាន និងឯកជន',
-    freeToUse:     'ឥតគិតថ្លៃ',
-    footerCopy:    'YT Downloader · បង្កើតជាមួយ yt-dlp & FFmpeg · សម្រាប់ការប្រើប្រាស់ផ្ទាល់ខ្លួន',
+    fastDownloads: 'ទាញយករហ័សបំផុត',
+    localPrivate:  'ឯកជន និងសុវត្ថិភាព 100%',
+    freeToUse:     'ឥតគិតថ្លៃ និងមិនកំណត់',
+    footerCopy:    'Universal Video Downloader · បង្កើតជាមួយ yt-dlp & FFmpeg · សម្រាប់ការប្រើប្រាស់ផ្ទាល់ខ្លួន',
 
     // About modal
     aboutProject:   'អំពីគម្រោង',
-    aboutDesc:      'K99-YT Downloader គឺជាឧបករណ៍ទាញយករហ័ស ឥតគិតថ្លៃ និងឯកជន សម្រាប់ទាញយកវីដេអូ YouTube ជា MP4 ឬ MP3 ដោយផ្ទាល់ទៅកាន់ឧបករណ៍របស់អ្នក។',
+    aboutDesc:      'ឧបករណ៍ដ៏មានអានុភាព រហ័ស និងឯកជន សម្រាប់ផ្ទៀងផ្ទាត់ និងទាញយកវីដេអូ ឬបំប្លែងសំឡេងពី YouTube, TikTok, Facebook, Instagram, X, Reddit, Vimeo និងវេបសាយរាប់ពាន់ផ្សេងទៀត ឬតំណវីដេអូផ្ទាល់។',
     techStack:      'បច្ចេកវិទ្យា',
-    version:        'កំណែ 1.0.0 · សម្រាប់ការប្រើប្រាស់ផ្ទាល់ខ្លួន',
+    version:        'កំណែ 2.0.0 · ឧបករណ៍ទាញយកទូទៅ',
     features: [
-      { title: 'ទាញយករហ័ស',        desc: 'ប្រើ yt-dlp ជាមួយ FFmpeg សម្រាប់ល្បឿនទាញយកខ្ពស់បំផុត។' },
-      { title: 'ឯកជនដោយចេតនា',   desc: 'ឯកសារត្រូវបានចូលដំណើរការដោយផ្ទាល់ និងលុបចោលដោយស្វ័យប្រវត្តិ។' },
-      { title: 'គ្មានការរក្សាទុកនៅម៉ាស៊ីនបម្រើ', desc: 'ឯកសារបណ្ដោះអាសន្នត្រូវបានសម្អាតដោយស្វ័យប្រវត្តិ។' },
-      { title: 'ប្រើបានគ្រប់ទីកន្លែង', desc: 'ដំឡើងនៅ Ubuntu ជាមួយ Nginx — ចូលប្រើពីទូរស័ព្ទ ឬ PC ណាក៏បាន។' },
+      { title: 'គាំទ្រទូទៅ',           desc: 'ទាញយកពី YouTube, TikTok, Facebook, Instagram, Reddit, X និង 1000+ វេបសាយ។' },
+      { title: 'ផ្ទៀងផ្ទាត់រហ័ស',       desc: 'វិភាគទិន្នន័យវីដេអូ មើលគំរូ និងគុណភាពរូបភាពមុនពេលទាញយក។' },
+      { title: 'ឯកជន និងសុវត្ថិភាព',   desc: 'ដំណើរការភ្លាមៗ និងលុបចេញពីម៉ាស៊ីនបម្រើដោយស្វ័យប្រវត្តិ។' },
+      { title: 'គុណភាពខ្ពស់បំផុត',     desc: 'ទាញយកដល់កម្រិត 4K/1080p MP4 ឬសំឡេង 320 kbps MP3។' },
     ],
 
     // Contact modal
@@ -121,8 +135,9 @@ export const translations = {
     msgPlaceholder:  'សរសេរសាររបស់អ្នកទីនេះ…',
     orEmail:         'ឬផ្ញើអ៊ីមែលដោយផ្ទាល់:',
     sendBtn:         'ផ្ញើសារ',
-    openingEmail:    'កំពុងបើកកម្មវិធីអ៊ីមែល…',
-    emailPrefilled:  'កម្មវិធីអ៊ីមែលរបស់អ្នកនឹងបើកជាមួយសារបំពេញ។',
+    sending:         'កំពុងផ្ញើ…',
+    messageSentTitle:'បានផ្ញើសារដោយជោគជ័យ!',
+    messageSentDesc: 'សូមអរគុណសម្រាប់ការទាក់ទងមកយើង! សាររបស់អ្នកត្រូវបានផ្ញើទៅកាន់ khievsokkakrona@gmail.com។',
     close:           'បិទ',
   },
 };

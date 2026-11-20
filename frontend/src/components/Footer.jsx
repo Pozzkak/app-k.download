@@ -52,7 +52,7 @@ export default function Footer() {
             >
               <Video style={{ width: 12, height: 12, color: 'white' }} />
             </div>
-            <span className="text-xs font-bold text-white/40">K99-YT Downloader</span>
+            <span className="text-xs font-bold text-white/40">K99 Video Downloader</span>
           </div>
 
           {/* Copyright */}

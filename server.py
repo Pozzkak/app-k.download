@@ -28,14 +28,20 @@ except Exception:
 app = Flask(__name__, static_folder=".")
 CORS(app)
 
-DOWNLOAD_DIR = str(Path.home() / "Downloads" / "YTDownloader")
-os.makedirs(DOWNLOAD_DIR, exist_ok=True)
+DOWNLOAD_DIR = str(Path.home() / "Downloads" / "KDownload")
+try:
+    os.makedirs(DOWNLOAD_DIR, exist_ok=True)
+except Exception:
+    DOWNLOAD_DIR = str(Path(__file__).resolve().parent / "downloads")
+    os.makedirs(DOWNLOAD_DIR, exist_ok=True)
 
 # Track active downloads: { task_id: { status, progress, filename, error } }
 tasks = {}
 task_lock = threading.Lock()
 
 import shutil
+
+import urllib.parse
 
 # Resolve yt-dlp command. If yt-dlp executable isn't on path, try python module.
 YT_DLP_CMD = ["yt-dlp"]
@@ -62,138 +68,1402 @@ YTDLP_COMMON_OPTS = {
     "quiet": True,
     "no_warnings": True,
     "noplaylist": True,
-    "js_runtimes": {"node": {}},
-    "remote_components": {"ejs:github"},
+    "http_headers": {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36",
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "en-US,en;q=0.9",
+        "Sec-Fetch-Mode": "navigate",
+    },
 }
 
+# ── Cookie / auth support ────────────────────────────────────────────────────
+# Place a Netscape-format cookies file at this path to bypass IP restrictions
+# (TikTok Short Drama, region-locked Facebook, Instagram login-wall, etc.)
+# Export cookies using the browser extension "Get cookies.txt LOCALLY".
+_PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
+COOKIES_FILE = os.path.join(_PROJECT_ROOT, "cookies.txt")
+TIKTOK_COOKIES_FILE = os.path.join(_PROJECT_ROOT, "tiktok_cookies.txt")
 
-def run_download(task_id: str, url: str, mode: str, quality: str):
-    """Run yt-dlp using its Python API with a progress hook."""
+
+def _apply_cookies(ydl_opts: dict, url: str = "") -> dict:
+    """Inject cookies file into yt-dlp opts when available."""
+    # TikTok-specific cookies file takes priority for TikTok URLs
+    if "tiktok.com" in url.lower() and os.path.exists(TIKTOK_COOKIES_FILE):
+        ydl_opts["cookiefile"] = TIKTOK_COOKIES_FILE
+    elif os.path.exists(COOKIES_FILE):
+        ydl_opts["cookiefile"] = COOKIES_FILE
+    return ydl_opts
+
+
+def _is_ip_blocked_error(err: Exception) -> bool:
+    """Return True when the error is a TikTok / platform IP-block message."""
+    s = str(err).lower()
+    return any(phrase in s for phrase in [
+        "ip address is blocked", "10204", "blocked from accessing",
+        "geo restrict", "not available in your country",
+        "this content is not available", "account is private",
+    ])
+
+
+def extract_clean_url(text: str) -> str:
+    """Extract standard URL if surrounded by extra text or mobile share wrappers."""
+    if not text:
+        return ""
+    text = str(text).strip()
+    match = re.search(r'https?://[^\s<>"]+', text)
+    if match:
+        return match.group(0).rstrip(".,;)>'\"]")
+    return text
+
+
+import ssl
+import html as html_lib
+import urllib.parse
+import urllib.request
+import urllib.error
+
+resolved_cache = {}
+resolved_cache_lock = threading.Lock()
+
+DIRECT_VIDEO_EXTENSIONS = (
+    ".mp4", ".m3u8", ".webm", ".mov", ".mkv", ".flv", ".ts", ".avi",
+    ".mp3", ".m4a", ".aac", ".ogg", ".wav"
+)
+
+
+def extract_clean_url(text: str) -> str:
+    """Extract standard URL if surrounded by extra text or mobile share wrappers."""
+    if not text:
+        return ""
+    text = str(text).strip()
+    match = re.search(r'https?://[^\s<>"]+', text)
+    if match:
+        return match.group(0).rstrip(".,;)>'\"]")
+    return text
+
+
+def follow_redirects(url: str, max_hops: int = 5) -> str:
+    """Follow HTTP 301/302 redirects to find the canonical destination URL."""
+    clean = extract_clean_url(url)
+    if not clean:
+        return url
+    
+    ctx = ssl._create_unverified_context()
+    current_url = clean
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36",
+        "Accept": "*/*",
+    }
+    
+    for _ in range(max_hops):
+        try:
+            req = urllib.request.Request(current_url, headers=headers, method="HEAD")
+            with urllib.request.urlopen(req, timeout=6, context=ctx) as resp:
+                final_url = resp.geturl()
+                if final_url and final_url != current_url:
+                    current_url = final_url
+                break
+        except urllib.error.HTTPError as e:
+            if e.code in (301, 302, 303, 307, 308):
+                loc = e.headers.get("Location")
+                if loc:
+                    current_url = urllib.parse.urljoin(current_url, loc)
+                    continue
+            break
+        except Exception:
+            try:
+                req = urllib.request.Request(current_url, headers=headers, method="GET")
+                with urllib.request.urlopen(req, timeout=6, context=ctx) as resp:
+                    final_url = resp.geturl()
+                    if final_url:
+                        current_url = final_url
+                    break
+            except Exception:
+                break
+    return current_url
+
+
+def check_direct_video_url(url: str) -> dict | None:
+    """Check if URL points directly to an audio or video file stream."""
+    clean = extract_clean_url(url)
+    parsed = urllib.parse.urlparse(clean)
+    path_lower = parsed.path.lower()
+    
+    is_direct_ext = any(path_lower.endswith(ext) for ext in DIRECT_VIDEO_EXTENSIONS)
+    if not is_direct_ext and "?" in clean:
+        path_without_query = clean.split("?")[0].lower()
+        is_direct_ext = any(path_without_query.endswith(ext) for ext in DIRECT_VIDEO_EXTENSIONS)
+    
+    if is_direct_ext:
+        stem = Path(parsed.path).stem or "web_video"
+        stem = urllib.parse.unquote(stem)
+        return {
+            "stream_url": clean,
+            "title": stem.replace("_", " ").strip().title() or "Direct Video Stream",
+            "thumbnail": "",
+            "platform": "Direct Video Link",
+            "headers": {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"},
+            "page_url": clean,
+            "duration": "?",
+            "uploader": parsed.netloc,
+        }
+    return None
+
+
+def normalize_tiktok_url(url: str) -> list[str]:
+    """Normalize any TikTok URL format (short drama, mobile share, embed, series) into candidate URLs that extractors natively support."""
+    clean = extract_clean_url(url)
+    if not clean:
+        return []
+
+    # Strip query parameters for ID regex matching
+    base_url = clean.split("?")[0].rstrip("/")
+    candidates = []
+
+    # Special handling for /shortdrama/episode/{series_id}/{ep_num}
+    # e.g. /shortdrama/episode/7709133926471701522/1
+    shortdrama_m = re.search(r'/shortdrama/(?:episode|series)/(\d{15,25})(?:/(\d+))?', base_url)
+    if shortdrama_m:
+        series_id = shortdrama_m.group(1)
+        ep_num = shortdrama_m.group(2) or "1"
+        # Try the original shortdrama URL first (yt-dlp may support it in future)
+        # Then try canonical video URL with the series ID as item ID
+        candidates.append(f"https://www.tiktok.com/@tiktok/video/{series_id}")
+        candidates.append(f"https://www.tiktok.com/embed/{series_id}")
+        candidates.append(f"https://www.tiktok.com/video/{series_id}")
+        # Also try shortdrama API path that some scrapers use
+        candidates.append(f"https://www.tiktok.com/shortdrama/episode/{series_id}/{ep_num}")
+    else:
+        # Look for 15-25 digit numeric ID (TikTok item/episode/video ID)
+        m = re.search(r'/(?:episode|video|v|embed|series|photo)/(\d{15,25})', base_url)
+        if not m:
+            m = re.search(r'/(\d{17,21})(?:/|$)', base_url)
+        if not m:
+            m = re.search(r'(\d{18,20})', clean)
+
+        if m:
+            item_id = m.group(1)
+            # Prioritize canonical @tiktok/video URL (fully supported by yt-dlp & TikWM)
+            candidates.append(f"https://www.tiktok.com/@tiktok/video/{item_id}")
+            candidates.append(f"https://www.tiktok.com/embed/{item_id}")
+            candidates.append(f"https://www.tiktok.com/video/{item_id}")
+
+    if clean not in candidates:
+        candidates.append(clean)
+
+    return candidates
+
+
+def deep_find_tiktok_media(obj, streams=None, metadata=None):
+    """Recursively search any TikTok JSON payload (standard video, short drama, series, etc.) for stream URLs and metadata."""
+    if streams is None:
+        streams = []
+    if metadata is None:
+        metadata = {}
+
+    if isinstance(obj, dict):
+        # Look for title / description / series name
+        if not metadata.get("title"):
+            for t_key in ["title", "desc", "episode_name", "drama_name", "series_title", "series_name", "name"]:
+                t_val = obj.get(t_key)
+                if isinstance(t_val, str) and t_val.strip() and not t_val.startswith("http"):
+                    metadata["title"] = t_val.strip()
+                    break
+
+        # Look for cover / thumbnail
+        if not metadata.get("thumbnail"):
+            for c_key in ["cover", "origin_cover", "cover_url", "poster", "poster_url", "dynamic_cover"]:
+                c_val = obj.get(c_key)
+                if isinstance(c_val, str) and (c_val.startswith("http://") or c_val.startswith("https://")):
+                    metadata["thumbnail"] = c_val
+                    break
+                elif isinstance(c_val, dict):
+                    for u_k in ["urlList", "url_list", "UrlList"]:
+                        u_list = c_val.get(u_k)
+                        if isinstance(u_list, list) and u_list and isinstance(u_list[0], str):
+                            metadata["thumbnail"] = u_list[0]
+                            break
+
+        # Look for author / creator
+        if not metadata.get("uploader"):
+            for a_key in ["author", "authorInfo", "creator", "user"]:
+                a_val = obj.get(a_key)
+                if isinstance(a_val, dict):
+                    name = a_val.get("nickname") or a_val.get("uniqueId") or a_val.get("name")
+                    if name:
+                        metadata["uploader"] = name
+                        break
+                elif isinstance(a_val, str) and a_val.strip():
+                    metadata["uploader"] = a_val.strip()
+                    break
+
+        # Look for duration
+        if not metadata.get("duration"):
+            for d_key in ["duration", "video_duration"]:
+                d_val = obj.get(d_key)
+                if isinstance(d_val, (int, float)) and d_val > 0:
+                    d_int = int(d_val)
+                    metadata["duration"] = f"{d_int // 60}:{d_int % 60:02d}"
+                    break
+
+        # Look for video stream URLs
+        for key in [
+            "playAddr", "downloadAddr", "play_addr", "playUrl", "play_url",
+            "videoUrl", "video_url", "main_url", "backup_url", "url"
+        ]:
+            val = obj.get(key)
+            if isinstance(val, str) and (val.startswith("http://") or val.startswith("https://")):
+                if any(h in val for h in ["tiktok", "byteoversea", "ibytedtos", "akamaized.net", "tos-", "video", "mime_type"]):
+                    streams.append(val)
+            elif isinstance(val, dict):
+                for list_key in ["urlList", "url_list", "UrlList"]:
+                    for u in val.get(list_key, []):
+                        if isinstance(u, str) and (u.startswith("http://") or u.startswith("https://")):
+                            streams.append(u)
+
+        # Look for bitrateInfo / bitrate_list
+        for b_key in ["bitrateInfo", "bitrate_list", "BitrateList", "bitrate"]:
+            b_list = obj.get(b_key)
+            if isinstance(b_list, list):
+                for b_item in b_list:
+                    deep_find_tiktok_media(b_item, streams, metadata)
+
+        for v in obj.values():
+            deep_find_tiktok_media(v, streams, metadata)
+
+    elif isinstance(obj, list):
+        for item in obj:
+            deep_find_tiktok_media(item, streams, metadata)
+
+    return streams, metadata
+
+
+def resolve_tiktok_fallback(url: str) -> dict | None:
+    """Fallback extraction for all TikTok URLs: standard videos, short dramas (/shortdrama/episode/...), and series."""
+    clean_url = follow_redirects(url)
+    ctx = ssl._create_unverified_context()
+    
+    candidates = normalize_tiktok_url(clean_url)
+    if clean_url not in candidates:
+        candidates.append(clean_url)
+
+    is_shortdrama = "shortdrama" in clean_url.lower()
+
+    # Build a Cookie header string from tiktok_cookies.txt if available (Netscape format)
+    extra_cookie_header = ""
+    _cookie_src = TIKTOK_COOKIES_FILE if os.path.exists(TIKTOK_COOKIES_FILE) else (COOKIES_FILE if os.path.exists(COOKIES_FILE) else "")
+    if _cookie_src:
+        try:
+            cookie_parts = []
+            with open(_cookie_src, "r", encoding="utf-8", errors="ignore") as _cf:
+                for _line in _cf:
+                    _line = _line.strip()
+                    if _line and not _line.startswith("#"):
+                        parts = _line.split("\t")
+                        if len(parts) >= 7:
+                            cookie_parts.append(f"{parts[5]}={parts[6]}")
+            if cookie_parts:
+                extra_cookie_header = "; ".join(cookie_parts)
+        except Exception:
+            pass
+
+    # 1. Try multiple third-party TikTok download APIs (no IP restriction)
+    def _build_tiktok_result(stream, title, cover, author, sec, is_sd):
+        duration = f"{sec // 60}:{sec % 60:02d}" if sec else "?"
+        return {
+            "stream_url": stream,
+            "title": (title or "TikTok Video")[:120],
+            "thumbnail": cover or "",
+            "platform": "TikTok Short Drama" if is_sd else "TikTok",
+            "duration": duration,
+            "uploader": author or "TikTok Creator",
+            "headers": {
+                "Referer": "https://www.tiktok.com/",
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+            },
+            "page_url": clean_url,
+        }
+
+    # Try all candidates + original URL with every API
+    all_try_urls = list(dict.fromkeys(candidates + [clean_url]))
+
+    for try_url in all_try_urls:
+        enc = urllib.parse.quote(try_url, safe="")
+
+        # ── API 1: TikWM ──────────────────────────────────────────────────
+        try:
+            api_url = f"https://www.tikwm.com/api/?url={enc}"
+            req = urllib.request.Request(api_url, headers={
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+                "Accept": "application/json",
+                "Referer": "https://www.tikwm.com/",
+            })
+            with urllib.request.urlopen(req, timeout=10, context=ctx) as res:
+                data = json.loads(res.read().decode("utf-8", errors="ignore"))
+            if data.get("code") == 0 and data.get("data"):
+                d = data["data"]
+                stream = d.get("play") or d.get("wmplay") or d.get("hdplay")
+                if stream and stream.startswith("http"):
+                    author = d.get("author", {}).get("nickname", "") if isinstance(d.get("author"), dict) else str(d.get("author", ""))
+                    title_ = d.get("title") or ""
+                    if is_shortdrama and not title_:
+                        ep_m = re.search(r"/shortdrama/(?:episode|series)/([0-9]+)", clean_url)
+                        title_ = f"TikTok Short Drama Episode {ep_m.group(1)}" if ep_m else "TikTok Short Drama"
+                    return _build_tiktok_result(stream, title_, d.get("cover") or d.get("origin_cover"), author, d.get("duration", 0), is_shortdrama)
+        except Exception:
+            pass
+
+        # ── API 2: TikTok Downloader (tiksave/snaptik style) ─────────────
+        try:
+            snap_url = f"https://snaptik.app/abc2.php?url={enc}"
+            req = urllib.request.Request(snap_url, headers={
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+                "Accept": "application/json, text/plain, */*",
+                "Referer": "https://snaptik.app/",
+                "X-Requested-With": "XMLHttpRequest",
+            })
+            with urllib.request.urlopen(req, timeout=10, context=ctx) as res:
+                snap_data = json.loads(res.read().decode("utf-8", errors="ignore"))
+            # snaptik returns {data: {..}, error:0}
+            if snap_data.get("error") == 0:
+                snap_d = snap_data.get("data") or snap_data
+                stream = snap_d.get("video") or snap_d.get("videoHD") or snap_d.get("videoSD")
+                if stream and stream.startswith("http"):
+                    return _build_tiktok_result(stream, snap_d.get("title", ""), snap_d.get("thumbnail", ""), snap_d.get("author", ""), 0, is_shortdrama)
+        except Exception:
+            pass
+
+        # ── API 3: SSSTik ─────────────────────────────────────────────────
+        try:
+            sss_url = "https://ssstik.io/abc"
+            post_data = urllib.parse.urlencode({"id": try_url, "locale": "en", "tt": "aW1hZ2Vz"}).encode()
+            req = urllib.request.Request(sss_url, data=post_data, headers={
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+                "Accept": "*/*",
+                "Referer": "https://ssstik.io/",
+                "Origin": "https://ssstik.io",
+                "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+                "HX-Request": "true",
+            })
+            with urllib.request.urlopen(req, timeout=10, context=ctx) as res:
+                sss_html = res.read().decode("utf-8", errors="ignore")
+            # Parse video link from returned HTML fragment
+            vm = re.search(r'href=["\']?(https?://[^"\'>\s]+\.mp4[^"\'>\s]*)', sss_html)
+            if not vm:
+                vm = re.search(r'<a[^>]+download[^>]+href=["\']?(https?://[^"\'>\s]+)', sss_html)
+            if vm:
+                stream = vm.group(1).replace("&amp;", "&")
+                title_m = re.search(r'<p[^>]*class=["\'][^"\']*desc[^"\']*["\'][^>]*>(.*?)</p>', sss_html, re.I | re.DOTALL)
+                title_ = re.sub(r'<[^>]+>', '', title_m.group(1)).strip() if title_m else ""
+                return _build_tiktok_result(stream, title_, "", "", 0, is_shortdrama)
+        except Exception:
+            pass
+
+        # ── API 4: Musicaldown ────────────────────────────────────────────
+        try:
+            md_url = "https://musicaldown.com/download"
+            post_data = urllib.parse.urlencode({"Id": try_url, "Request": "dl", "lang": "en"}).encode()
+            req = urllib.request.Request(md_url, data=post_data, headers={
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+                "Accept": "*/*",
+                "Referer": "https://musicaldown.com/en/",
+                "Origin": "https://musicaldown.com",
+                "Content-Type": "application/x-www-form-urlencoded",
+            })
+            with urllib.request.urlopen(req, timeout=10, context=ctx) as res:
+                md_html = res.read().decode("utf-8", errors="ignore")
+            vm = re.search(r'href=["\']?(https://[^"\'>\s]+(?:tiktok|musicaldown)[^"\'>\s]*\.mp4[^"\'>\s]*)', md_html)
+            if not vm:
+                vm = re.search(r'<a[^>]+class=["\'][^"\']*download[^"\']*["\'][^>]*href=["\']?(https://[^"\'>\s]+)', md_html)
+            if vm:
+                stream = vm.group(1).replace("&amp;", "&")
+                return _build_tiktok_result(stream, "", "", "", 0, is_shortdrama)
+        except Exception:
+            pass
+
+    # 2. TikTok mobile-app API simulation for Short Drama (uses internal API endpoint)
+    if is_shortdrama:
+        shortdrama_m = re.search(r"/shortdrama/(?:episode|series)/(\d{15,25})(?:/(\d+))?", clean_url.split("?")[0])
+        if shortdrama_m:
+            series_id = shortdrama_m.group(1)
+            ep_num = shortdrama_m.group(2) or "1"
+            # TikTok internal short drama API endpoint (no login required for some regions)
+            for api_endpoint in [
+                f"https://api22-normal-c-useast1a.tiktokv.com/aweme/v1/aweme/detail/?aweme_id={series_id}&device_type=iPhone15&os_version=16.6&app_name=trill",
+                f"https://api16-normal-c-useast1a.tiktokv.com/aweme/v1/aweme/detail/?aweme_id={series_id}",
+                f"https://api19-core-c-useast1a.tiktokv.com/aweme/v1/feed/?aweme_id={series_id}&pull_type=2",
+            ]:
+                try:
+                    req = urllib.request.Request(api_endpoint, headers={
+                        "User-Agent": "com.ss.android.ugc.trill/2023.02.03 (Linux; U; Android 12; en_US; Pixel 7; Build/SQ3A.220705.004; Cronet/58.0.2991.0)",
+                        "Accept": "application/json",
+                        "Accept-Language": "en-US",
+                        "X-Tt-Token": "",
+                    })
+                    with urllib.request.urlopen(req, timeout=8, context=ctx) as res:
+                        api_data = json.loads(res.read().decode("utf-8", errors="ignore"))
+
+                    # Handle both /aweme/detail/ and /feed/ response shapes
+                    aweme = None
+                    if isinstance(api_data.get("aweme_detail"), dict):
+                        aweme = api_data["aweme_detail"]
+                    elif isinstance(api_data.get("aweme_list"), list) and api_data["aweme_list"]:
+                        aweme = api_data["aweme_list"][0]
+
+                    if aweme:
+                        video_obj = aweme.get("video", {})
+                        # Try play_addr → url_list first, then download_addr
+                        url_list = (
+                            (video_obj.get("play_addr") or {}).get("url_list")
+                            or (video_obj.get("download_addr") or {}).get("url_list")
+                            or (video_obj.get("play_addr_lowbr") or {}).get("url_list")
+                            or []
+                        )
+                        stream = next((u for u in url_list if isinstance(u, str) and u.startswith("http")), None)
+                        if stream:
+                            author_obj = aweme.get("author", {})
+                            author_name = author_obj.get("nickname") or author_obj.get("unique_id") or "TikTok Creator"
+                            desc = aweme.get("desc") or f"TikTok Short Drama Episode {ep_num}"
+                            sec = int(video_obj.get("duration", 0)) // 1000  # duration is in ms
+                            cover_list = (aweme.get("video", {}).get("cover") or {}).get("url_list", [])
+                            cover = next((u for u in cover_list if isinstance(u, str) and u.startswith("http")), "")
+                            return _build_tiktok_result(stream, desc, cover, author_name, sec, True)
+                except Exception:
+                    pass
+
+    # 3. HTML parsing across desktop and mobile User-Agents
+    user_agents = [
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1",
+    ]
+
+    target_pages = [clean_url]
+    for c in candidates:
+        if c not in target_pages:
+            target_pages.append(c)
+
+    for page_target in target_pages:
+        for ua in user_agents:
+            try:
+                req_headers = {
+                    "User-Agent": ua,
+                    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+                    "Accept-Language": "en-US,en;q=0.9",
+                    "Sec-Fetch-Dest": "document",
+                    "Sec-Fetch-Mode": "navigate",
+                    "Sec-Fetch-Site": "none",
+                }
+                if extra_cookie_header:
+                    req_headers["Cookie"] = extra_cookie_header
+                req = urllib.request.Request(page_target, headers=req_headers)
+                with urllib.request.urlopen(req, timeout=8, context=ctx) as res:
+                    html = res.read().decode('utf-8', errors='ignore')
+
+                    # A. Extract state payloads
+                    payload_patterns = [
+                        r'<script id="__UNIVERSAL_DATA_FOR_REHYDRATION__"[^>]*>(.*?)</script>',
+                        r'<script id="SIGI_STATE"[^>]*>(.*?)</script>',
+                        r'window\s*\[\s*[\'"]SIGI_STATE[\'"]\s*\]\s*=\s*({.+?});',
+                        r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>',
+                    ]
+
+                    all_streams = []
+                    meta = {}
+
+                    for pat in payload_patterns:
+                        m = re.search(pat, html, re.DOTALL)
+                        if m:
+                            try:
+                                json_data = json.loads(m.group(1).strip())
+                                s_list, m_dict = deep_find_tiktok_media(json_data)
+                                all_streams.extend(s_list)
+                                if not meta.get("title") and m_dict.get("title"):
+                                    meta["title"] = m_dict["title"]
+                                if not meta.get("thumbnail") and m_dict.get("thumbnail"):
+                                    meta["thumbnail"] = m_dict["thumbnail"]
+                                if not meta.get("duration") and m_dict.get("duration"):
+                                    meta["duration"] = m_dict["duration"]
+                                if not meta.get("uploader") and m_dict.get("uploader"):
+                                    meta["uploader"] = m_dict["uploader"]
+                            except Exception:
+                                continue
+
+                    # B. Scan unescaped HTML directly for video CDN stream URLs
+                    if not all_streams:
+                        clean_html = html.replace(r'\/', '/').replace('&amp;', '&').replace('\\u0026', '&')
+                        cdn_matches = re.findall(
+                            r'https?://[a-zA-Z0-9_\-\.]+(?:tiktok(?:v|cdn|-us)?|byteoversea|ibytedtos|akamaized\.net)[^\s"\'<>\\]+?(?:mime_type=video|/video/tos/|tos-[a-z0-9\-]+-ve-|playAddr)[^\s"\'<>\\]*',
+                            clean_html
+                        )
+                        all_streams.extend(cdn_matches)
+
+                    # C. Check HTML5 video elements or og:video tags
+                    if not all_streams:
+                        for tag_p in [
+                            r'<meta[^>]+property=["\']og:video(?::secure_url)?["\'][^>]+content=["\']([^"\']+)["\']',
+                            r'<video[^>]+src=["\']([^"\']+)["\']',
+                            r'<source[^>]+src=["\']([^"\']+)["\']',
+                        ]:
+                            vm = re.search(tag_p, html, re.I)
+                            if vm and vm.group(1).startswith("http"):
+                                all_streams.append(vm.group(1))
+                                break
+
+                    if all_streams:
+                        stream_url = all_streams[0]
+
+                        # Title resolution
+                        title = meta.get("title")
+                        if not title:
+                            tm = re.search(r'<title>(.*?)</title>', html, re.I)
+                            if tm:
+                                raw_t = html_lib.unescape(tm.group(1).strip())
+                                raw_t = re.sub(r'\s*\|\s*TikTok.*$', '', raw_t).strip()
+                                if raw_t:
+                                    title = raw_t
+
+                        if not title and is_shortdrama:
+                            ep_m = re.search(r'/shortdrama/(?:episode|series)/([0-9]+)', clean_url)
+                            ep_id = ep_m.group(1) if ep_m else ""
+                            title = f"TikTok Short Drama Episode {ep_id}".strip()
+
+                        # Thumbnail resolution
+                        thumb = meta.get("thumbnail") or ""
+                        if not thumb:
+                            im = re.search(r'<meta[^>]+property=["\']og:image["\'][^>]+content=["\']([^"\']+)["\']', html, re.I)
+                            if im:
+                                thumb = html_lib.unescape(im.group(1))
+
+                        return {
+                            "stream_url": stream_url,
+                            "title": (title or "TikTok Video")[:120],
+                            "thumbnail": thumb,
+                            "platform": "TikTok Short Drama" if is_shortdrama else "TikTok",
+                            "duration": meta.get("duration", "?"),
+                            "uploader": meta.get("uploader", "TikTok Creator"),
+                            "headers": {
+                                "Referer": "https://www.tiktok.com/",
+                                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+                            },
+                            "page_url": clean_url,
+                        }
+            except Exception:
+                continue
+
+    return None
+
+
+def resolve_facebook_fallback(url: str) -> dict | None:
+    """Fallback extraction for Facebook videos and reels from embedded script data."""
+    clean_url = follow_redirects(url)
+    ctx = ssl._create_unverified_context()
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36",
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "en-US,en;q=0.9",
+        "Sec-Fetch-Mode": "navigate",
+    }
+    
+    try:
+        req = urllib.request.Request(clean_url, headers=headers)
+        with urllib.request.urlopen(req, timeout=10, context=ctx) as res:
+            html = res.read().decode('utf-8', errors='ignore')
+            
+            stream_url = None
+            for pattern in [
+                r'"browser_native_hd_url":\s*"([^"]+)"',
+                r'"playable_url_quality_hd":\s*"([^"]+)"',
+                r'"browser_native_sd_url":\s*"([^"]+)"',
+                r'"playable_url":\s*"([^"]+)"',
+                r'"hd_src":\s*"([^"]+)"',
+                r'"sd_src":\s*"([^"]+)"',
+                r'hd_src_no_ratelimit:\s*"([^"]+)"',
+                r'sd_src_no_ratelimit:\s*"([^"]+)"',
+            ]:
+                match = re.search(pattern, html)
+                if match:
+                    raw = match.group(1).replace(r'\/', '/').replace('\\u0025', '%')
+                    raw = re.sub(r'\\u0026', '&', raw)
+                    if raw.startswith("http"):
+                        stream_url = raw
+                        break
+            
+            if stream_url:
+                title = "Facebook Video"
+                t_match = re.search(r'<title>(.*?)</title>', html, re.I | re.DOTALL)
+                if t_match:
+                    t_clean = html_lib.unescape(t_match.group(1).strip())
+                    t_clean = re.sub(r'\s*\|\s*Facebook.*$', '', t_clean)
+                    if t_clean:
+                        title = t_clean
+                
+                thumb = ""
+                img_m = re.search(r'<meta[^>]+property=["\']og:image["\'][^>]+content=["\']([^"\']+)["\']', html, re.I)
+                if img_m:
+                    thumb = html_lib.unescape(img_m.group(1))
+                    
+                return {
+                    "stream_url": stream_url,
+                    "title": title[:120],
+                    "thumbnail": thumb,
+                    "platform": "Facebook",
+                    "headers": {"User-Agent": headers["User-Agent"], "Referer": "https://www.facebook.com/"},
+                    "page_url": clean_url,
+                }
+    except Exception:
+        pass
+    return None
+
+
+def resolve_instagram_fallback(url: str) -> dict | None:
+    """Fallback extraction for Instagram posts and reels via public embed data."""
+    clean_url = follow_redirects(url)
+    ctx = ssl._create_unverified_context()
+    
+    shortcode = None
+    m = re.search(r'/(?:p|reel|reels|tv)/([A-Za-z0-9_-]+)', clean_url)
+    if m:
+        shortcode = m.group(1)
+        
+    embed_urls = []
+    if shortcode:
+        embed_urls.append(f"https://www.instagram.com/p/{shortcode}/embed/captioned/")
+        embed_urls.append(f"https://www.instagram.com/reel/{shortcode}/embed/")
+    embed_urls.append(clean_url)
+    
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36",
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Referer": "https://www.instagram.com/",
+    }
+    
+    for e_url in embed_urls:
+        try:
+            req = urllib.request.Request(e_url, headers=headers)
+            with urllib.request.urlopen(req, timeout=8, context=ctx) as res:
+                html = res.read().decode('utf-8', errors='ignore')
+                
+                vm = re.search(r'<video[^>]+src=["\']([^"\']+)["\']', html)
+                if not vm:
+                    vm = re.search(r'"video_url":\s*"([^"]+)"', html)
+                if not vm:
+                    vm = re.search(r'<meta[^>]+property=["\']og:video(?::secure_url)?["\'][^>]+content=["\']([^"\']+)["\']', html)
+                    
+                if vm:
+                    stream_url = vm.group(1).replace(r'\/', '/').replace(r'\u0026', '&')
+                    if stream_url.startswith("http"):
+                        title = f"Instagram Reel {shortcode}" if shortcode else "Instagram Video"
+                        tm = re.search(r'<title>(.*?)</title>', html, re.I)
+                        if tm:
+                            raw_t = html_lib.unescape(tm.group(1).strip())
+                            raw_t = re.sub(r'\s*•\s*Instagram.*$', '', raw_t)
+                            if raw_t:
+                                title = raw_t
+                        
+                        thumb = ""
+                        im = re.search(r'<img[^>]+class=["\']EmbeddedMediaImage["\'][^>]+src=["\']([^"\']+)["\']', html)
+                        if not im:
+                            im = re.search(r'<meta[^>]+property=["\']og:image["\'][^>]+content=["\']([^"\']+)["\']', html)
+                        if im:
+                            thumb = html_lib.unescape(im.group(1))
+                            
+                        return {
+                            "stream_url": stream_url,
+                            "title": title[:120],
+                            "thumbnail": thumb,
+                            "platform": "Instagram",
+                            "headers": {"User-Agent": headers["User-Agent"], "Referer": "https://www.instagram.com/"},
+                            "page_url": clean_url,
+                        }
+        except Exception:
+            continue
+    return None
+
+
+def resolve_webpage_media(url: str, depth: int = 0) -> dict | None:
+    """Extract embedded media streams (m3u8, mp4, MacCMS player, HTML5, etc.) from arbitrary web pages."""
+    clean_url = extract_clean_url(url)
+    if not clean_url:
+        return None
+
+    # Check direct link first
+    direct = check_direct_video_url(clean_url)
+    if direct:
+        return direct
+
+    ctx = ssl._create_unverified_context()
+    headers = {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36',
+        'Referer': clean_url,
+        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+    }
+
+    try:
+        req = urllib.request.Request(clean_url, headers=headers)
+        with urllib.request.urlopen(req, timeout=12, context=ctx) as res:
+            content_type = res.headers.get("Content-Type", "").lower()
+            if any(t in content_type for t in ["video/", "audio/", "application/vnd.apple.mpegurl", "application/x-mpegurl"]):
+                # Stream was returned directly!
+                return {
+                    'stream_url': clean_url,
+                    'title': Path(urllib.parse.urlparse(clean_url).path).stem or "Web Video",
+                    'thumbnail': '',
+                    'platform': 'Direct Media Stream',
+                    'headers': {'Referer': clean_url, 'User-Agent': headers['User-Agent']},
+                    'page_url': clean_url,
+                }
+            page_html = res.read().decode('utf-8', errors='ignore')
+    except Exception:
+        return None
+
+    domain = urllib.parse.urlparse(clean_url).netloc
+    platform = domain.replace("www.", "").capitalize()
+
+    # Extract title
+    title = None
+    t_match = re.search(r'<title>(.*?)</title>', page_html, re.I | re.DOTALL)
+    if t_match:
+        raw_t = t_match.group(1).strip()
+        raw_t = re.split(r'[-–—|]\s*(?:Donghua|Watch|Streaming|Episode|Free|Online)', raw_t, maxsplit=1, flags=re.I)[0].strip()
+        title = html_lib.unescape(raw_t)
+
+    # Extract thumbnail
+    thumbnail = ""
+    img_m = re.search(r'<meta[^>]+property=["\']og:image["\'][^>]+content=["\']([^"\']+)["\']', page_html, re.I)
+    if not img_m:
+        img_m = re.search(r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+property=["\']og:image["\']', page_html, re.I)
+    if img_m:
+        thumbnail = img_m.group(1)
+
+    stream_url = None
+    headers_for_stream = {'Referer': clean_url, 'User-Agent': headers['User-Agent']}
+
+    # 1. MacCMS player_aaaa detection (used by donghuafun and many streaming sites)
+    m_player = re.search(r'var\s+player_[a-zA-Z0-9_]+\s*=\s*({.+?})</script>', page_html)
+    if m_player:
+        try:
+            p_data = json.loads(m_player.group(1))
+            vod_name = p_data.get('vod_data', {}).get('vod_name')
+            nid = p_data.get('nid', '')
+            if vod_name:
+                name_clean = html_lib.unescape(vod_name)
+                title = f"{name_clean} EP{nid}" if nid else name_clean
+
+            raw_stream = p_data.get('url', '')
+            if raw_stream.startswith('http://') or raw_stream.startswith('https://'):
+                stream_url = raw_stream
+            else:
+                current_id = p_data.get('id')
+                if current_id and nid:
+                    sid_matches = set(re.findall(rf'/index\.php/vod/play/id/{current_id}/sid/(\d+)/nid/{nid}\.html', page_html))
+                    current_sid = str(p_data.get('sid', '1'))
+                    other_sids = [s for s in sid_matches if s != current_sid]
+                    for osid in sorted(other_sids):
+                        alt_url = f"https://{domain}/index.php/vod/play/id/{current_id}/sid/{osid}/nid/{nid}.html"
+                        try:
+                            alt_req = urllib.request.Request(alt_url, headers=headers)
+                            with urllib.request.urlopen(alt_req, timeout=5, context=ctx) as ares:
+                                ahtml = ares.read().decode('utf-8', errors='ignore')
+                                am = re.search(r'var\s+player_[a-zA-Z0-9_]+\s*=\s*({.+?})</script>', ahtml)
+                                if am:
+                                    adata = json.loads(am.group(1))
+                                    a_url = adata.get('url', '')
+                                    if a_url.startswith('http://') or a_url.startswith('https://'):
+                                        stream_url = a_url
+                                        headers_for_stream['Referer'] = alt_url
+                                        break
+                        except Exception:
+                            continue
+        except Exception:
+            pass
+
+    # 2. OpenGraph / Twitter video meta tags
+    if not stream_url:
+        for p in [
+            r'<meta[^>]+property=["\']og:video(?::secure_url|:url)?["\'][^>]+content=["\']([^"\']+)["\']',
+            r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+property=["\']og:video(?::secure_url|:url)?["\']',
+            r'<meta[^>]+name=["\']twitter:player:stream["\'][^>]+content=["\']([^"\']+)["\']',
+        ]:
+            og_v = re.search(p, page_html, re.I)
+            if og_v and og_v.group(1).startswith("http"):
+                stream_url = og_v.group(1)
+                break
+
+    # 3. Check HTML5 video & source elements
+    if not stream_url:
+        for p in [
+            r'<video[^>]+src=["\']([^"\']+)["\']',
+            r'<source[^>]+src=["\']([^"\']+)["\']',
+            r'<video[^>]+data-src=["\']([^"\']+)["\']',
+            r'<video[^>]+data-url=["\']([^"\']+)["\']',
+        ]:
+            v_match = re.search(p, page_html, re.I)
+            if v_match:
+                stream_url = urllib.parse.urljoin(clean_url, v_match.group(1))
+                break
+
+    # 4. Check player configurations (DPlayer, JWPlayer, ArtPlayer, VideoJS, Plyr)
+    if not stream_url:
+        for p in [
+            r'url\s*:\s*["\'](https?://[^"\']+\.(?:m3u8|mp4|webm)[^"\']*)["\']',
+            r'file\s*:\s*["\'](https?://[^"\']+\.(?:m3u8|mp4|webm)[^"\']*)["\']',
+            r'src\s*:\s*["\'](https?://[^"\']+\.(?:m3u8|mp4|webm)[^"\']*)["\']',
+            r'"contentUrl"\s*:\s*["\'](https?://[^"\']+)["\']',
+        ]:
+            pm = re.search(p, page_html, re.I)
+            if pm:
+                stream_url = pm.group(1)
+                break
+
+    # 5. Check direct m3u8 or mp4 matches in script contents
+    if not stream_url:
+        m3u8_matches = re.findall(r'["\'](https?://[^"\']+\.(?:m3u8|mp4)(?:\?[^"\']*)?)["\']', page_html)
+        if m3u8_matches:
+            stream_url = m3u8_matches[0]
+
+    # 6. Check iframes for known video links or embed players (depth limit 1)
+    if not stream_url and depth == 0:
+        iframes = re.findall(r'<iframe[^>]+src=["\']([^"\']+)["\']', page_html, re.I)
+        for ifr in iframes:
+            full_ifr = urllib.parse.urljoin(clean_url, ifr)
+            if any(k in full_ifr.lower() for k in ['.m3u8', '.mp4', 'dailymotion', 'vimeo', 'youtube', 'rumble', 'embed', 'player', 'stream']):
+                nested = resolve_webpage_media(full_ifr, depth=1)
+                if nested and nested.get('stream_url'):
+                    if title:
+                        nested['title'] = title
+                    if thumbnail and not nested.get('thumbnail'):
+                        nested['thumbnail'] = thumbnail
+                    return nested
+
+    if stream_url:
+        return {
+            'stream_url': stream_url,
+            'title': title or "Web Video",
+            'thumbnail': thumbnail,
+            'platform': platform,
+            'headers': headers_for_stream,
+            'page_url': clean_url,
+        }
+    return None
+
+
+def resolve_any_media(url: str) -> dict | None:
+    """Master fallback resolver: Direct links, TikTok, Facebook, Instagram, and any web video."""
+    clean = extract_clean_url(url)
+    if not clean:
+        return None
+
+    # 1. Direct video/audio stream check
+    direct = check_direct_video_url(clean)
+    if direct:
+        return direct
+
+    lower = clean.lower()
+
+    # 2. TikTok
+    if "tiktok.com" in lower:
+        tt = resolve_tiktok_fallback(clean)
+        if tt:
+            return tt
+
+    # 3. Facebook
+    if "facebook.com" in lower or "fb.watch" in lower or "fb.com" in lower:
+        fb = resolve_facebook_fallback(clean)
+        if fb:
+            return fb
+
+    # 4. Instagram
+    if "instagram.com" in lower or "instagr.am" in lower:
+        ig = resolve_instagram_fallback(clean)
+        if ig:
+            return ig
+
+    # 5. Generic Web video resolver
+    return resolve_webpage_media(clean)
+
+
+def download_with_ffmpeg(task_id: str, stream_url: str, title: str, mode: str, quality: str, headers: dict = None):
+    """Download HLS (.m3u8) or direct video streams with FFmpeg and track progress."""
     with task_lock:
         tasks[task_id]["status"] = "downloading"
         tasks[task_id]["progress"] = "0%"
 
     try:
-        import yt_dlp
+        safe_title = re.sub(r'[\\/*?:"<>|]', '_', title).strip() or "video"
+        safe_title = safe_title[:120]
+        ext = "mp3" if mode == "mp3" else "mp4"
+        out_filename = f"{safe_title}.{ext}"
+        out_filepath = os.path.join(DOWNLOAD_DIR, out_filename)
 
-        def progress_hook(d):
-            if d.get("status") == "downloading":
-                pct = None
-                raw = d.get("_percent_str", "")
-                if raw:
-                    # Keep only digits, dot, and percent
-                    clean = "".join(c for c in raw if c.isdigit() or c in ".%").strip().rstrip("%")
-                    if clean:
-                        try:
-                            float(clean)
-                            pct = clean
-                        except ValueError:
-                            pass
-                if not pct:
-                    total = d.get("total_bytes") or d.get("total_bytes_estimate")
-                    downloaded = d.get("downloaded_bytes")
-                    if total and downloaded and total > 0:
-                        pct = str(round(downloaded / total * 100, 1))
-                if pct:
-                    with task_lock:
-                        tasks[task_id]["progress"] = pct + "%"
+        cmd = [FFMPEG_PATH or "ffmpeg.exe", "-y"]
+        if headers:
+            header_lines = "".join(f"{k}: {v}\r\n" for k, v in headers.items())
+            cmd += ["-headers", header_lines]
+        else:
+            cmd += ["-headers", "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36\r\n"]
 
-        ydl_opts = dict(YTDLP_COMMON_OPTS)
-        ydl_opts.update({
-            "outtmpl": os.path.join(DOWNLOAD_DIR, "%(title)s.%(ext)s"),
-            "progress_hooks": [progress_hook],
-        })
-
-        if FFMPEG_DIR:
-            ydl_opts["ffmpeg_location"] = FFMPEG_DIR
+        cmd += ["-i", stream_url]
 
         if mode == "mp3":
-            ydl_opts.update({
-                "extract_audio": True,
-                "audio_format": "mp3",
-                "audio_quality": quality,
-                "format": "bestaudio/best",
-                "postprocessors": [{
-                    "key": "FFmpegExtractAudio",
-                    "preferredcodec": "mp3",
-                }],
-            })
+            bitrate = "320k" if quality == "0" else ("192k" if quality == "2" else ("128k" if quality == "5" else "64k"))
+            cmd += ["-vn", "-acodec", "libmp3lame", "-b:a", bitrate]
         else:
-            if quality == "best":
-                ydl_opts["format"] = "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best"
-            else:
-                ydl_opts["format"] = f"bestvideo[height<={quality}][ext=mp4]+bestaudio[ext=m4a]/best[height<={quality}][ext=mp4]/best[height<={quality}]"
-            ydl_opts["merge_output_format"] = "mp4"
+            # -c:v copy preserves original quality instantly; -c:a aac ensures universal audio compatibility
+            cmd += ["-c:v", "copy", "-c:a", "aac", "-movflags", "+faststart"]
 
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            info = ydl.extract_info(url, download=True)
-            filepath = ydl.prepare_filename(info)
-            # If audio extraction changed the extension
+        cmd += ["-progress", "pipe:1", out_filepath]
+
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, cwd=DOWNLOAD_DIR)
+
+        for line in proc.stdout:
+            line = line.strip()
+            if line.startswith("out_time="):
+                time_str = line.split("=")[-1]
+                hms = time_str.split(".")[0]
+                with task_lock:
+                    tasks[task_id]["progress"] = f"Saving {hms}"
+            elif line.startswith("progress=end"):
+                break
+
+        proc.wait()
+
+        # If stream copy failed (e.g. incompatible stream container), retry once with transcode
+        if proc.returncode != 0 and (not os.path.exists(out_filepath) or os.path.getsize(out_filepath) == 0):
+            print(f"⚠️ Stream copy failed for {stream_url}, retrying with transcode...")
+            retry_cmd = [FFMPEG_PATH or "ffmpeg.exe", "-y"]
+            if headers:
+                retry_cmd += ["-headers", "".join(f"{k}: {v}\r\n" for k, v in headers.items())]
+            retry_cmd += ["-i", stream_url]
             if mode == "mp3":
-                filepath = os.path.splitext(filepath)[0] + ".mp3"
+                retry_cmd += ["-vn", "-acodec", "libmp3lame", "-b:a", "192k"]
             else:
-                filepath = os.path.splitext(filepath)[0] + ".mp4"
+                retry_cmd += ["-c:v", "libx264", "-preset", "fast", "-crf", "23", "-c:a", "aac", "-movflags", "+faststart"]
+            retry_cmd += ["-progress", "pipe:1", out_filepath]
 
-            # Use the actual file if it exists; post-processor may have changed the path
-            actual = info.get("requested_downloads")
-            if actual:
-                fp = actual[0].get("filepath")
-                if fp:
-                    filepath = fp
+            proc2 = subprocess.Popen(retry_cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, cwd=DOWNLOAD_DIR)
+            proc2.wait()
+            if proc2.returncode != 0 and not os.path.exists(out_filepath):
+                raise Exception(f"FFmpeg exited with code {proc2.returncode}")
 
-            filename = os.path.basename(filepath)
-            with task_lock:
-                tasks[task_id].update({
-                    "status": "done",
-                    "progress": "100%",
-                    "filename": filename,
-                    "filepath": filepath,
-                })
+        with task_lock:
+            tasks[task_id].update({
+                "status": "done",
+                "progress": "100%",
+                "filename": out_filename,
+                "filepath": out_filepath,
+            })
     except Exception as e:
         with task_lock:
-            tasks[task_id].update({"status": "error", "error": str(e)})
+            tasks[task_id].update({"status": "error", "error": f"Download failed: {str(e)}"})
+
+
+def run_download(task_id: str, url: str, mode: str, quality: str):
+    """Run yt-dlp with smart format selection, or fallback to specialized/FFmpeg stream downloaders."""
+    clean_url = follow_redirects(extract_clean_url(url))
+    with task_lock:
+        tasks[task_id]["status"] = "downloading"
+        tasks[task_id]["progress"] = "0%"
+
+    candidates = normalize_tiktok_url(clean_url) if "tiktok.com" in clean_url.lower() else [clean_url]
+    if clean_url not in candidates:
+        candidates.append(clean_url)
+
+    # 1. Check if any candidate was already resolved to a direct stream (or is direct media)
+    cached = None
+    with resolved_cache_lock:
+        for c in candidates + [url]:
+            if c in resolved_cache:
+                cached = resolved_cache[c]
+                break
+
+    direct = check_direct_video_url(clean_url)
+    if direct:
+        cached = direct
+
+    if cached and cached.get("stream_url"):
+        download_with_ffmpeg(
+            task_id,
+            cached["stream_url"],
+            cached.get("title", "video"),
+            mode,
+            quality,
+            cached.get("headers"),
+        )
+        return
+
+    # 1.5. Check specialized fallbacks first for TikTok
+    if "tiktok.com" in clean_url.lower():
+        for cand in candidates:
+            tt_res = resolve_tiktok_fallback(cand)
+            if tt_res and tt_res.get("stream_url"):
+                with resolved_cache_lock:
+                    resolved_cache[clean_url] = tt_res
+                    resolved_cache[cand] = tt_res
+                download_with_ffmpeg(
+                    task_id,
+                    tt_res["stream_url"],
+                    tt_res.get("title", "TikTok Video"),
+                    mode,
+                    quality,
+                    tt_res.get("headers"),
+                )
+                return
+
+    # 2. Try yt-dlp across candidates
+    last_err = None
+    for cand in candidates:
+        try:
+            import yt_dlp
+
+            downloaded_filepath = [None]
+
+            def progress_hook(d):
+                if d.get("status") == "downloading":
+                    pct = None
+                    raw = d.get("_percent_str", "")
+                    if raw:
+                        clean = "".join(c for c in raw if c.isdigit() or c in ".%").strip().rstrip("%")
+                        if clean:
+                            try:
+                                float(clean)
+                                pct = clean
+                            except ValueError:
+                                pass
+                    if not pct:
+                        total = d.get("total_bytes") or d.get("total_bytes_estimate")
+                        downloaded = d.get("downloaded_bytes")
+                        if total and downloaded and total > 0:
+                            pct = str(round(downloaded / total * 100, 1))
+                    if pct:
+                        with task_lock:
+                            tasks[task_id]["progress"] = pct + "%"
+                elif d.get("status") == "finished":
+                    fn = d.get("filename")
+                    if fn:
+                        downloaded_filepath[0] = fn
+
+            ydl_opts = dict(YTDLP_COMMON_OPTS)
+            ydl_opts.update({
+                "outtmpl": os.path.join(DOWNLOAD_DIR, "%(title).150s.%(ext)s"),
+                "progress_hooks": [progress_hook],
+                "windowsfilenames": True,
+                "format_sort": ["res", "ext:mp4:m4a", "codec:h264:m4a"],
+            })
+
+            if FFMPEG_DIR:
+                ydl_opts["ffmpeg_location"] = FFMPEG_DIR
+
+            _apply_cookies(ydl_opts, cand)
+
+            if mode == "mp3":
+                audio_q = quality if quality in ["0", "2", "5", "9"] else "0"
+                ydl_opts.update({
+                    "extract_audio": True,
+                    "audio_format": "mp3",
+                    "audio_quality": audio_q,
+                    "format": "bestaudio/best",
+                    "postprocessors": [{
+                        "key": "FFmpegExtractAudio",
+                        "preferredcodec": "mp3",
+                        "preferredquality": "320" if audio_q == "0" else ("192" if audio_q == "2" else ("128" if audio_q == "5" else "64")),
+                    }],
+                })
+            else:
+                if quality == "best":
+                    ydl_opts["format"] = "bestvideo*+bestaudio/best"
+                else:
+                    ydl_opts["format"] = (
+                        f"bestvideo*[height<=?{quality}]+bestaudio/best[height<=?{quality}]/"
+                        f"best[height<=?{quality}]/bestvideo*+bestaudio/best"
+                    )
+                ydl_opts["merge_output_format"] = "mp4"
+                ydl_opts["postprocessors"] = [{
+                    "key": "FFmpegVideoRemuxer",
+                    "preferedformat": "mp4",
+                }]
+
+            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                info = ydl.extract_info(cand, download=True)
+                
+                item = info
+                if "entries" in info and info["entries"]:
+                    item = next((e for e in info["entries"] if e), info)
+
+                filepath = ydl.prepare_filename(item)
+                target_ext = ".mp3" if mode == "mp3" else ".mp4"
+                base_path = os.path.splitext(filepath)[0]
+                expected_filepath = base_path + target_ext
+
+                final_filepath = None
+                if os.path.exists(expected_filepath):
+                    final_filepath = expected_filepath
+                elif os.path.exists(filepath):
+                    final_filepath = filepath
+                elif downloaded_filepath[0] and os.path.exists(downloaded_filepath[0]):
+                    final_filepath = downloaded_filepath[0]
+                else:
+                    actual_req = item.get("requested_downloads")
+                    if actual_req and actual_req[0].get("filepath") and os.path.exists(actual_req[0].get("filepath")):
+                        final_filepath = actual_req[0].get("filepath")
+                    else:
+                        base_name = os.path.basename(base_path)
+                        if os.path.exists(DOWNLOAD_DIR):
+                            for f in os.listdir(DOWNLOAD_DIR):
+                                if f.startswith(base_name[:30]):
+                                    candidate = os.path.join(DOWNLOAD_DIR, f)
+                                    if os.path.isfile(candidate):
+                                        final_filepath = candidate
+                                        break
+
+                if not final_filepath:
+                    final_filepath = expected_filepath
+
+                filename = os.path.basename(final_filepath)
+                with task_lock:
+                    tasks[task_id].update({
+                        "status": "done",
+                        "progress": "100%",
+                        "filename": filename,
+                        "filepath": final_filepath,
+                    })
+                return
+        except Exception as e:
+            last_err = e
+            continue
+
+    # 3. Fallback to master media resolver
+    for cand in candidates + [clean_url]:
+        fallback_res = resolve_any_media(cand)
+        if fallback_res and fallback_res.get("stream_url"):
+            with resolved_cache_lock:
+                resolved_cache[clean_url] = fallback_res
+                resolved_cache[cand] = fallback_res
+            download_with_ffmpeg(
+                task_id,
+                fallback_res["stream_url"],
+                fallback_res.get("title", "video"),
+                mode,
+                quality,
+                fallback_res.get("headers"),
+            )
+            return
+
+    err_msg = str(last_err or "Could not extract or download video stream.")
+    err_msg = re.sub(r"^ERROR:\s*", "", err_msg)
+    err_msg = re.sub(r"\[[^\]]+\]\s*", "", err_msg)
+    err_msg = re.sub(r"\(caused by [^)]+\)", "", err_msg)
+
+    # Friendly messages for common platform restrictions
+    if last_err and _is_ip_blocked_error(last_err):
+        is_tt = "tiktok.com" in clean_url.lower()
+        cookie_hint = ""
+        if is_tt:
+            cookie_hint = (
+                " To bypass this, export your TikTok cookies from Chrome "
+                "(use the 'Get cookies.txt LOCALLY' extension) and save the file as "
+                "'tiktok_cookies.txt' in the app folder, then try again."
+            )
+        elif "facebook.com" in clean_url.lower() or "fb." in clean_url.lower():
+            cookie_hint = " Try exporting your Facebook browser cookies as 'cookies.txt' into the app folder."
+        elif "instagram.com" in clean_url.lower():
+            cookie_hint = " Try exporting your Instagram browser cookies as 'cookies.txt' into the app folder."
+        err_msg = f"This content is geo-restricted or requires login.{cookie_hint}"
+
+    elif "shortdrama" in clean_url.lower() and "tiktok.com" in clean_url.lower():
+        err_msg = (
+            "TikTok Short Drama episodes require a logged-in TikTok account to access. "
+            "Export your TikTok cookies from Chrome (use 'Get cookies.txt LOCALLY' extension) "
+            "and save as 'tiktok_cookies.txt' in the app folder, then try again."
+        )
+
+    with task_lock:
+        tasks[task_id].update({"status": "error", "error": err_msg.strip()})
 
 
 def get_info(url: str) -> dict:
-    """Fetch video title and available formats."""
-    try:
-        import yt_dlp
-        opts = dict(YTDLP_COMMON_OPTS)
-        opts.update({"quiet": True, "no_warnings": True, "noplaylist": True})
-        with yt_dlp.YoutubeDL(opts) as ydl:
-            data = ydl.extract_info(url, download=False)
+    """Fetch video metadata: title, duration, thumbnail, and detected platform from any link."""
+    clean_url = follow_redirects(extract_clean_url(url))
+    if not clean_url:
+        return {"error": "Invalid or empty URL provided"}
+
+    candidates = normalize_tiktok_url(clean_url) if "tiktok.com" in clean_url.lower() else [clean_url]
+    if clean_url not in candidates:
+        candidates.append(clean_url)
+
+    # 1. First check resolved cache across all candidates
+    with resolved_cache_lock:
+        for c in candidates + [url]:
+            if c in resolved_cache:
+                cached = resolved_cache[c]
+                return {
+                    "title": cached.get("title", "Online Video"),
+                    "duration": cached.get("duration", "?"),
+                    "thumbnail": cached.get("thumbnail", ""),
+                    "uploader": cached.get("uploader", ""),
+                    "platform": cached.get("platform", "Web Video"),
+                    "url": clean_url,
+                }
+
+    # 2. Check direct media files (instant detection)
+    direct = check_direct_video_url(clean_url)
+    if direct:
+        with resolved_cache_lock:
+            resolved_cache[clean_url] = direct
         return {
-            "title": data.get("title", "Unknown"),
-            "duration": data.get("duration_string", "?"),
-            "thumbnail": data.get("thumbnail", ""),
-            "uploader": data.get("uploader", ""),
+            "title": direct.get("title", "Direct Video Stream"),
+            "duration": "?",
+            "thumbnail": "",
+            "uploader": direct.get("uploader", ""),
+            "platform": "Direct Video Link",
+            "url": clean_url,
         }
-    except ImportError:
-        cmd = list(YT_DLP_CMD) + [
-            "--no-check-certificate",
-            "--quiet",
-            "--no-warnings",
-            "--js-runtimes", "node",
-            "--remote-components", "ejs:github",
-            "--dump-json",
-            "--no-playlist",
-            url,
-        ]
+
+    # 2.5. Dedicated fast-path for TikTok links (TikWM API & deep HTML payload parsing)
+    if "tiktok.com" in clean_url.lower():
+        for cand in candidates:
+            tt_res = resolve_tiktok_fallback(cand)
+            if tt_res:
+                with resolved_cache_lock:
+                    resolved_cache[clean_url] = tt_res
+                    resolved_cache[cand] = tt_res
+                return tt_res
+
+    # 3. Try yt-dlp extraction across candidates
+    for cand in candidates:
         try:
-            proc = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", timeout=30)
-            if proc.returncode != 0:
-                return {"error": proc.stderr.strip().splitlines()[-1]}
-            data = json.loads(proc.stdout)
+            import yt_dlp
+            opts = dict(YTDLP_COMMON_OPTS)
+            opts.update({
+                "quiet": True,
+                "no_warnings": True,
+                "noplaylist": True,
+                "format_sort": ["res", "ext:mp4:m4a", "codec:h264:m4a"],
+            })
+            if FFMPEG_DIR:
+                opts["ffmpeg_location"] = FFMPEG_DIR
+            _apply_cookies(opts, cand)
+
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                data = ydl.extract_info(cand, download=False)
+
+            if data:
+                item = data
+                if "entries" in data and data["entries"]:
+                    item = next((e for e in data["entries"] if e), data)
+
+                raw_title = item.get("title") or ""
+                parsed_path = urllib.parse.urlparse(clean_url).path
+                fallback_name = Path(parsed_path).stem if parsed_path else "Online Video"
+                title = raw_title if raw_title and not raw_title.startswith("http") else fallback_name
+
+                duration = item.get("duration_string")
+                if not duration and item.get("duration"):
+                    try:
+                        sec_int = int(item["duration"])
+                        mins, secs = divmod(sec_int, 60)
+                        hours, mins = divmod(mins, 60)
+                        duration = f"{hours}:{mins:02d}:{secs:02d}" if hours else f"{mins}:{secs:02d}"
+                    except Exception:
+                        duration = "?"
+
+                thumbnail = item.get("thumbnail") or ""
+                if not thumbnail and item.get("thumbnails"):
+                    try:
+                        thumbnail = item.get("thumbnails")[-1].get("url", "")
+                    except Exception:
+                        pass
+
+                uploader = item.get("uploader") or item.get("channel") or item.get("creator") or item.get("uploader_id") or ""
+
+                extractor_key = item.get("extractor_key") or data.get("extractor_key") or ""
+                extractor_id = (item.get("extractor") or data.get("extractor") or "").lower()
+
+                domain = urllib.parse.urlparse(clean_url).netloc.lower()
+                platform = "Web Video"
+                if "youtube" in extractor_id or "youtu.be" in domain or "youtube.com" in domain:
+                    platform = "YouTube"
+                elif "tiktok" in extractor_id or "tiktok.com" in domain:
+                    platform = "TikTok"
+                elif "facebook" in extractor_id or "fb" in extractor_id or "facebook.com" in domain or "fb.watch" in domain or "fb.com" in domain:
+                    platform = "Facebook"
+                elif "instagram" in extractor_id or "instagram.com" in domain or "instagr.am" in domain:
+                    platform = "Instagram"
+                elif "twitter" in extractor_id or "x.com" in domain or "twitter.com" in domain:
+                    platform = "X / Twitter"
+                elif "reddit" in extractor_id or "reddit.com" in domain:
+                    platform = "Reddit"
+                elif "vimeo" in extractor_id or "vimeo.com" in domain:
+                    platform = "Vimeo"
+                elif "twitch" in extractor_id or "twitch.tv" in domain:
+                    platform = "Twitch"
+                elif "bilibili" in extractor_id or "bilibili.com" in domain or "b23.tv" in domain:
+                    platform = "Bilibili"
+                elif "dailymotion" in extractor_id or "dailymotion.com" in domain:
+                    platform = "Dailymotion"
+                elif "pinterest" in extractor_id or "pinterest.com" in domain or "pin.it" in domain:
+                    platform = "Pinterest"
+                elif "threads" in extractor_id or "threads.net" in domain:
+                    platform = "Threads"
+                elif any(ext in parsed_path.lower() for ext in DIRECT_VIDEO_EXTENSIONS):
+                    platform = "Direct Video Link"
+                elif "generic" in extractor_id:
+                    platform = domain.replace("www.", "").capitalize() if domain else "Web Video"
+                elif extractor_key:
+                    platform = extractor_key
+
+                result = {
+                    "title": title,
+                    "duration": duration or "?",
+                    "thumbnail": thumbnail or "",
+                    "uploader": uploader or "Online Creator",
+                    "platform": platform,
+                    "url": clean_url,
+                }
+                with resolved_cache_lock:
+                    resolved_cache[clean_url] = result
+                    resolved_cache[cand] = result
+                return result
+        except Exception as ex:
+            if _is_ip_blocked_error(ex):
+                # Surface a helpful message immediately — no point trying other candidates
+                is_tt = "tiktok.com" in clean_url.lower()
+                if is_tt and "shortdrama" in clean_url.lower():
+                    return {
+                        "error": (
+                            "TikTok Short Drama requires a logged-in account to access. "
+                            "Export your TikTok cookies from Chrome using 'Get cookies.txt LOCALLY' "
+                            "and save as 'tiktok_cookies.txt' in the app folder, then try again."
+                        )
+                    }
+                cookie_hint = " Try placing a 'tiktok_cookies.txt' (TikTok) or 'cookies.txt' (other sites) in the app folder." if is_tt else ""
+                return {"error": f"This content is geo-restricted or requires a login.{cookie_hint}"}
+            continue
+
+    # 4. Fallback to master resolver across candidates
+    for cand in candidates + [clean_url]:
+        resolved = resolve_any_media(cand)
+        if resolved:
+            with resolved_cache_lock:
+                resolved_cache[clean_url] = resolved
+                resolved_cache[cand] = resolved
             return {
-                "title": data.get("title", "Unknown"),
-                "duration": data.get("duration_string", "?"),
-                "thumbnail": data.get("thumbnail", ""),
-                "uploader": data.get("uploader", ""),
+                "title": resolved.get("title", "Online Video"),
+                "duration": resolved.get("duration", "?"),
+                "thumbnail": resolved.get("thumbnail", ""),
+                "uploader": resolved.get("uploader", ""),
+                "platform": resolved.get("platform", "Web Video"),
+                "url": clean_url,
             }
-        except Exception as e:
-            return {"error": str(e)}
-    except Exception as e:
-        return {"error": str(e)}
+
+    if "shortdrama" in clean_url.lower() and "tiktok.com" in clean_url.lower():
+        return {
+            "error": (
+                "TikTok Short Drama episodes require a logged-in TikTok account to access. "
+                "Export your TikTok cookies from Chrome using 'Get cookies.txt LOCALLY' "
+                "and save as 'tiktok_cookies.txt' in the app folder, then try again."
+            )
+        }
+    return {"error": "Could not find or extract video from this link. Please ensure the link is public and contains video content."}
 
 
 # ── Routes ──────────────────────────────────────────────────────────────────
@@ -214,7 +1484,13 @@ def api_info():
     url = request.json.get("url", "").strip()
     if not url:
         return jsonify({"error": "No URL provided"}), 400
-    return jsonify(get_info(url))
+    print(f"\n🔍 [api/info] Processing: {url}")
+    result = get_info(url)
+    if "error" in result:
+        print(f"❌ [api/info] Failed: {result['error']}")
+    else:
+        print(f"✅ [api/info] Success: '{result.get('title')}' [{result.get('platform')}]")
+    return jsonify(result)
 
 
 @app.route("/api/download", methods=["POST"])
@@ -230,6 +1506,7 @@ def api_download():
     if not url:
         return jsonify({"error": "No URL provided"}), 400
 
+    print(f"\n🚀 [api/download] Starting download: {url} (mode: {mode}, quality: {quality})")
     import uuid
     task_id = str(uuid.uuid4())
     with task_lock:
@@ -373,6 +1650,6 @@ threading.Thread(target=periodic_storage_cleanup, daemon=True).start()
 
 
 if __name__ == "__main__":
-    print(f"\n✅  K99-YT Downloader running at: http://localhost:5000")
+    print(f"\n✅  K-Download running at: http://localhost:5000 (http://127.0.0.1:5000)")
     print(f"📁  Files saved to: {DOWNLOAD_DIR}\n")
-    app.run(debug=False, port=5000)
+    app.run(debug=False, host="0.0.0.0", port=5000)

@@ -65,6 +65,15 @@ function migrate() {
       value TEXT
     );
   `);
+  _db.run(`
+    CREATE TABLE IF NOT EXISTS contact_messages (
+      id          INTEGER PRIMARY KEY AUTOINCREMENT,
+      name        TEXT    NOT NULL,
+      email       TEXT    NOT NULL,
+      message     TEXT    NOT NULL,
+      created_at  TEXT    DEFAULT (datetime('now'))
+    );
+  `);
   save();
 }
 
@@ -133,8 +142,23 @@ function setSetting(key, value) {
   );
 }
 
+// ── Contact Messages ───────────────────────────────────────────
+function insertContactMessage({ name, email, message }) {
+  run(
+    `INSERT INTO contact_messages (name, email, message)
+     VALUES (:name, :email, :message)`,
+    { ':name': name, ':email': email, ':message': message }
+  );
+}
+
+function listContactMessages(limit = 50) {
+  return all('SELECT * FROM contact_messages ORDER BY id DESC LIMIT ?', [limit]);
+}
+
 module.exports = {
   initDb,
   insertDownload, updateDownload, getDownload, listDownloads, deleteAllDownloads,
   getSetting, setSetting,
+  insertContactMessage, listContactMessages,
 };
+

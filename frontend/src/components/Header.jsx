@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Video, X, Info, Mail, Globe, Shield, Zap, HardDrive, MessageSquare, Send } from 'lucide-react';
+import { Video, X, Info, Mail, Globe, Shield, Zap, HardDrive, MessageSquare, Send, Loader2, CheckCircle } from 'lucide-react';
 import { useLang } from '../LangContext';
 import { translations } from '../i18n';
 
@@ -26,7 +26,7 @@ function AboutModal({ onClose }) {
             <Video style={{ width: 20, height: 20, color: 'white' }} />
           </div>
           <div>
-            <h2 className="text-white font-extrabold text-base sm:text-lg tracking-tight">K99-YT Downloader</h2>
+            <h2 className="text-white font-extrabold text-base sm:text-lg tracking-tight">K-Download</h2>
             <p className="text-white/40 text-xs font-medium">{t('aboutProject')}</p>
           </div>
         </div>
@@ -35,10 +35,10 @@ function AboutModal({ onClose }) {
 
         <div className="grid grid-cols-1 gap-2.5 mb-5">
           {[
-            { icon: <Zap className="w-4 h-4" />,       ...features[0] },
-            { icon: <Shield className="w-4 h-4" />,    ...features[1] },
+            { icon: <Zap className="w-4 h-4" />, ...features[0] },
+            { icon: <Shield className="w-4 h-4" />, ...features[1] },
             { icon: <HardDrive className="w-4 h-4" />, ...features[2] },
-            { icon: <Globe className="w-4 h-4" />,     ...features[3] },
+            { icon: <Globe className="w-4 h-4" />, ...features[3] },
           ].map(({ icon, title, desc }) => (
             <div key={title} className="flex items-start gap-3 p-3 sm:p-3.5 rounded-xl bg-white/[0.03] border border-white/8 hover:border-white/15 transition-all">
               <span className="mt-0.5 text-pink-400 flex-shrink-0">{icon}</span>
@@ -61,7 +61,7 @@ function AboutModal({ onClose }) {
 
         <div className="mt-4 pt-4 border-t border-white/8 flex items-center justify-between">
           <span className="text-white/25 text-[11px] sm:text-xs">{t('version')}</span>
-          <span className="text-pink-500/60 text-[11px] sm:text-xs font-bold">© {new Date().getFullYear()} K99</span>
+          <span className="text-pink-500/60 text-[11px] sm:text-xs font-bold">© {new Date().getFullYear()} K-Download</span>
         </div>
       </div>
     </div>
@@ -72,14 +72,34 @@ function AboutModal({ onClose }) {
 function ContactModal({ onClose }) {
   const { t } = useLang();
   const [sent, setSent] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState(null);
   const [form, setForm] = useState({ name: '', email: '', message: '' });
 
-  function handleSubmit(e) {
+  async function handleSubmit(e) {
     e.preventDefault();
-    const subject = encodeURIComponent(`K99-YT Downloader — ${form.name}`);
-    const body    = encodeURIComponent(`Name: ${form.name}\nEmail: ${form.email}\n\n${form.message}`);
-    window.location.href = `mailto:contact@k99.dev?subject=${subject}&body=${body}`;
-    setSent(true);
+    if (loading) return;
+    setLoading(true);
+    setError(null);
+
+    try {
+      const res = await fetch('/api/contact', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(form),
+      });
+
+      const data = await res.json();
+      if (!res.ok || data.error) {
+        throw new Error(data.error || 'Failed to send message');
+      }
+
+      setSent(true);
+    } catch (err) {
+      setError(err.message || 'Failed to send message. Please try again.');
+    } finally {
+      setLoading(false);
+    }
   }
 
   return (
@@ -108,18 +128,24 @@ function ContactModal({ onClose }) {
         {sent ? (
           <div className="text-center py-6 sm:py-8">
             <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center mx-auto mb-4">
-              <Send className="w-5 h-5 sm:w-6 sm:h-6 text-emerald-400" />
+              <CheckCircle className="w-6 h-6 sm:w-7 sm:h-7 text-emerald-400" />
             </div>
-            <p className="text-white font-bold text-sm sm:text-base mb-1">{t('openingEmail')}</p>
-            <p className="text-white/40 text-xs sm:text-sm">{t('emailPrefilled')}</p>
+            <p className="text-white font-bold text-base sm:text-lg mb-1">{t('messageSentTitle')}</p>
+            <p className="text-white/40 text-xs sm:text-sm mb-5 max-w-xs mx-auto leading-relaxed">{t('messageSentDesc')}</p>
             <button onClick={onClose}
-              className="mt-5 sm:mt-6 px-6 py-2.5 rounded-xl font-bold text-xs sm:text-sm text-white cursor-pointer transition-all active:scale-95"
+              className="px-6 py-2.5 rounded-xl font-bold text-xs sm:text-sm text-white cursor-pointer transition-all active:scale-95 shadow-md"
               style={{ background: 'linear-gradient(135deg,#ff007a,#7928ca)' }}>
               {t('close')}
             </button>
           </div>
         ) : (
           <form onSubmit={handleSubmit} className="space-y-3.5">
+            {error && (
+              <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/20 text-red-400 text-xs font-medium">
+                ⚠️ {error}
+              </div>
+            )}
+
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className="text-xs font-bold text-white/40 uppercase tracking-wider mb-1 block">{t('nameLabel')}</label>
@@ -146,14 +172,24 @@ function ContactModal({ onClose }) {
               <Mail className="w-4 h-4 text-pink-400 flex-shrink-0" />
               <span className="text-white/40 text-[11px] sm:text-xs">
                 {t('orEmail')}{' '}
-                <a href="mailto:contact@k99.dev" className="text-pink-400 hover:text-pink-300 font-semibold transition-colors">contact@k99.dev</a>
+                <span className="text-pink-400 font-semibold select-all">
+                  khievsokkakrona@gmail.com
+                </span>
               </span>
             </div>
 
-            <button type="submit"
-              className="w-full py-3 sm:py-3.5 rounded-xl font-bold text-white text-xs sm:text-sm flex items-center justify-center gap-2 cursor-pointer transition-all active:scale-[0.98] shadow-lg"
+            <button type="submit" disabled={loading}
+              className="w-full py-3 sm:py-3.5 rounded-xl font-bold text-white text-xs sm:text-sm flex items-center justify-center gap-2 cursor-pointer transition-all active:scale-[0.98] shadow-lg disabled:opacity-60 disabled:cursor-not-allowed"
               style={{ background: 'linear-gradient(135deg,#ff007a,#7928ca)', boxShadow: '0 8px 25px rgba(255,0,122,0.3)' }}>
-              <Send className="w-4 h-4" /> {t('sendBtn')}
+              {loading ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" /> {t('sending')}
+                </>
+              ) : (
+                <>
+                  <Send className="w-4 h-4" /> {t('sendBtn')}
+                </>
+              )}
             </button>
           </form>
         )}
@@ -165,7 +201,7 @@ function ContactModal({ onClose }) {
 /* ── Header ───────────────────────────────────────── */
 export default function Header() {
   const { lang, setLang, t } = useLang();
-  const [showAbout,   setShowAbout]   = useState(false);
+  const [showAbout, setShowAbout] = useState(false);
   const [showContact, setShowContact] = useState(false);
 
   return (
@@ -181,8 +217,8 @@ export default function Header() {
                 <Video style={{ width: 16, height: 16, color: 'white' }} />
               </div>
               <div className="flex flex-col leading-none">
-                <span className="text-white font-extrabold text-sm sm:text-base tracking-tight">K99-YT Downloader</span>
-                <span className="hidden xs:inline-block text-white/35 text-[9px] sm:text-[10px] font-medium tracking-wide">Free · Fast · Private</span>
+                <span className="text-white font-extrabold text-sm sm:text-base tracking-tight">K-Download</span>
+                <span className="hidden xs:inline-block text-white/35 text-[9px] sm:text-[10px] font-medium tracking-wide">Any Link · Fast · Private</span>
               </div>
             </div>
 
@@ -206,11 +242,10 @@ export default function Header() {
               <div className="flex items-center gap-0.5 sm:gap-1 p-0.5 sm:p-1 rounded-xl bg-white/[0.04] border border-white/10">
                 <button
                   onClick={() => setLang('en')}
-                  className={`px-2 py-1 sm:px-2.5 sm:py-1 rounded-lg text-[10px] sm:text-[11px] font-extrabold transition-all cursor-pointer ${
-                    lang === 'en'
-                      ? 'text-white shadow-sm'
-                      : 'text-white/35 hover:text-white/60'
-                  }`}
+                  className={`px-2 py-1 sm:px-2.5 sm:py-1 rounded-lg text-[10px] sm:text-[11px] font-extrabold transition-all cursor-pointer ${lang === 'en'
+                    ? 'text-white shadow-sm'
+                    : 'text-white/35 hover:text-white/60'
+                    }`}
                   style={lang === 'en' ? { background: 'linear-gradient(135deg,#ff007a,#7928ca)' } : {}}
                   title="English"
                 >
@@ -218,11 +253,10 @@ export default function Header() {
                 </button>
                 <button
                   onClick={() => setLang('kh')}
-                  className={`px-2 py-1 sm:px-2.5 sm:py-1 rounded-lg text-[10px] sm:text-[11px] font-extrabold transition-all cursor-pointer ${
-                    lang === 'kh'
-                      ? 'text-white shadow-sm'
-                      : 'text-white/35 hover:text-white/60'
-                  }`}
+                  className={`px-2 py-1 sm:px-2.5 sm:py-1 rounded-lg text-[10px] sm:text-[11px] font-extrabold transition-all cursor-pointer ${lang === 'kh'
+                    ? 'text-white shadow-sm'
+                    : 'text-white/35 hover:text-white/60'
+                    }`}
                   style={lang === 'kh' ? { background: 'linear-gradient(135deg,#ff007a,#7928ca)' } : {}}
                   title="ខ្មែរ"
                 >
@@ -243,7 +277,7 @@ export default function Header() {
         <div className="h-px w-full" style={{ background: 'linear-gradient(90deg,transparent,rgba(255,0,122,0.4),transparent)' }} />
       </header>
 
-      {showAbout   && <AboutModal   onClose={() => setShowAbout(false)} />}
+      {showAbout && <AboutModal onClose={() => setShowAbout(false)} />}
       {showContact && <ContactModal onClose={() => setShowContact(false)} />}
     </>
   );

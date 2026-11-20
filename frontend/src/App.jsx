@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { Link, Loader2, Download, CheckCircle, AlertCircle, Clipboard, X, Sparkles, Film, Music, ShieldCheck } from 'lucide-react';
+import { Link, Loader2, Download, CheckCircle, AlertCircle, Clipboard, X, Sparkles, Film, Music, ShieldCheck, Globe, Play, Check } from 'lucide-react';
 import { fetchInfo, startDownload, pollStatus, getDbHistory, getFileUrl } from './api';
 import Header from './components/Header';
 import Footer from './components/Footer';
@@ -20,6 +20,62 @@ const MP3_QUALITIES = [
   { label: '64 kbps (Low)', val: '9', badge: 'ECO' },
 ];
 
+const SUPPORTED_SITES = [
+  { name: 'YouTube', color: '#ff0000', badge: 'yt' },
+  { name: 'TikTok', color: '#ff0050', badge: 'tt' },
+  { name: 'Facebook', color: '#1877f2', badge: 'fb' },
+  { name: 'Instagram', color: '#e1306c', badge: 'ig' },
+  { name: 'X / Twitter', color: '#1da1f2', badge: 'x' },
+  { name: 'Reddit', color: '#ff4500', badge: 'rd' },
+  { name: 'Vimeo', color: '#1ab7ea', badge: 'vm' },
+  { name: 'Direct MP4 / Web', color: '#10b981', badge: 'web' },
+];
+
+function detectPlatform(rawUrl) {
+  if (!rawUrl) return null;
+  const str = rawUrl.toLowerCase().trim();
+  if (str.includes('youtube.com') || str.includes('youtu.be')) {
+    return { name: 'YouTube', color: 'text-red-400 bg-red-500/10 border-red-500/30' };
+  }
+  if (str.includes('tiktok.com') || str.includes('vt.tiktok') || str.includes('vm.tiktok')) {
+    if (str.includes('/shortdrama/')) {
+      return { name: 'TikTok Short Drama', color: 'text-fuchsia-400 bg-fuchsia-500/10 border-fuchsia-500/30' };
+    }
+    return { name: 'TikTok', color: 'text-pink-400 bg-pink-500/10 border-pink-500/30' };
+  }
+  if (str.includes('facebook.com') || str.includes('fb.watch') || str.includes('fb.com') || str.includes('fb.me') || str.includes('fb.gg')) {
+    return { name: 'Facebook', color: 'text-blue-400 bg-blue-500/10 border-blue-500/30' };
+  }
+  if (str.includes('instagram.com') || str.includes('instagr.am')) {
+    return { name: 'Instagram', color: 'text-rose-400 bg-rose-500/10 border-rose-500/30' };
+  }
+  if (str.includes('twitter.com') || str.includes('x.com')) {
+    return { name: 'X / Twitter', color: 'text-sky-400 bg-sky-500/10 border-sky-500/30' };
+  }
+  if (str.includes('threads.net')) {
+    return { name: 'Threads', color: 'text-emerald-400 bg-emerald-500/10 border-emerald-500/30' };
+  }
+  if (str.includes('reddit.com')) {
+    return { name: 'Reddit', color: 'text-orange-400 bg-orange-500/10 border-orange-500/30' };
+  }
+  if (str.includes('pinterest.com') || str.includes('pin.it')) {
+    return { name: 'Pinterest', color: 'text-red-400 bg-red-500/10 border-red-500/30' };
+  }
+  if (str.includes('vimeo.com')) {
+    return { name: 'Vimeo', color: 'text-teal-400 bg-teal-500/10 border-teal-500/30' };
+  }
+  if (str.includes('bilibili.com') || str.includes('b23.tv')) {
+    return { name: 'Bilibili', color: 'text-sky-400 bg-sky-500/10 border-sky-500/30' };
+  }
+  if (str.includes('.mp4') || str.includes('.webm') || str.includes('.m3u8') || str.includes('.mov') || str.includes('.mkv') || str.includes('.flv')) {
+    return { name: 'Direct Video Stream', color: 'text-emerald-400 bg-emerald-500/10 border-emerald-500/30' };
+  }
+  if (str.startsWith('http://') || str.startsWith('https://')) {
+    return { name: 'Web Video / Any Site', color: 'text-purple-400 bg-purple-500/10 border-purple-500/30' };
+  }
+  return null;
+}
+
 export default function App() {
   const { t } = useLang();
   const [url, setUrl] = useState('');
@@ -31,6 +87,8 @@ export default function App() {
   const [downloading, setDownloading] = useState(false);
   const [history, setHistory] = useState([]);
   const historyPollRef = useRef(null);
+
+  const detectedPlatform = detectPlatform(url);
 
   const refreshHistory = useCallback(async () => {
     try {
@@ -63,7 +121,9 @@ export default function App() {
   async function handlePaste() {
     try {
       const text = await navigator.clipboard.readText();
-      if (text) setUrl(text);
+      if (text) {
+        setUrl(text);
+      }
     } catch {
       // Clipboard access denied
     }
@@ -90,11 +150,11 @@ export default function App() {
 
   async function handleDownload() {
     if (!url.trim()) {
-      setDlStatus({ type: 'error', msg: 'Please enter a YouTube video URL.' });
+      setDlStatus({ type: 'error', msg: t('enterUrlError') });
       return;
     }
     setDownloading(true);
-    setDlStatus({ type: 'loading', msg: 'Initializing download…', progress: '0%' });
+    setDlStatus({ type: 'loading', msg: 'Initializing stream download…', progress: '0%' });
 
     try {
       const res = await startDownload({ url: url.trim(), mode, quality });
@@ -110,10 +170,11 @@ export default function App() {
           const st = await pollStatus(taskId);
           const status = st?.status;
           if (status === 'downloading' || status === 'queued') {
+            const rawProg = st.progress || '0%';
             setDlStatus({
               type: 'loading',
               msg: `Downloading ${mode.toUpperCase()}…`,
-              progress: st.progress ? (st.progress.endsWith('%') ? st.progress : `${st.progress}%`) : '0%',
+              progress: rawProg.endsWith('%') || rawProg.startsWith('Saving') ? rawProg : `${rawProg}%`,
             });
           } else if (status === 'done' || status === 'completed') {
             clearInterval(timer);
@@ -200,6 +261,24 @@ export default function App() {
           </p>
         </div>
 
+        {/* Supported Platforms Pills */}
+        <div className="flex flex-wrap items-center justify-center gap-1.5 sm:gap-2 mb-6 sm:mb-7 max-w-2xl px-2"
+          style={{ opacity: 0, animation: 'fadeIn 0.5s ease 0.4s forwards' }}>
+          <span className="text-[10px] sm:text-[11px] text-white/40 font-semibold mr-1 flex items-center gap-1">
+            <Globe className="w-3 h-3 text-pink-400" />
+            {t('supportedPlatforms')}
+          </span>
+          {SUPPORTED_SITES.map(s => (
+            <span
+              key={s.name}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white/[0.03] border border-white/10 text-white/70 text-[10px] sm:text-[11px] font-semibold hover:border-white/20 hover:bg-white/[0.06] transition-all"
+            >
+              <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: s.color }} />
+              {s.name}
+            </span>
+          ))}
+        </div>
+
         {/* Downloader Card */}
         <div
           id="download"
@@ -212,14 +291,17 @@ export default function App() {
         >
 
           {/* Input Row */}
-          <div className="flex flex-col sm:flex-row gap-2.5 sm:gap-3 mb-5 sm:mb-6">
+          <div className="flex flex-col sm:flex-row gap-2.5 sm:gap-3 mb-2 sm:mb-2.5">
             <div className="relative flex-1 group">
               <Link className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-white/30 group-focus-within:text-pink-400 transition-colors" />
               <input
                 id="urlInput"
                 type="text"
                 value={url}
-                onChange={e => setUrl(e.target.value)}
+                onChange={e => {
+                  setUrl(e.target.value);
+                  if (preview) setPreview(null);
+                }}
                 onKeyDown={e => e.key === 'Enter' && handleVerify()}
                 placeholder={t('urlPlaceholder')}
                 className="pl-10 pr-20 py-3 sm:py-3.5 rounded-xl bg-white/[0.03] border border-white/10 text-white text-xs sm:text-sm placeholder-white/25 outline-none focus:border-pink-500/70 focus:bg-white/[0.05] focus:ring-2 focus:ring-pink-500/20 transition-all w-full font-medium"
@@ -227,7 +309,11 @@ export default function App() {
               <div className="absolute right-2 top-1/2 -translate-y-1/2 flex items-center gap-1">
                 {url ? (
                   <button
-                    onClick={() => setUrl('')}
+                    onClick={() => {
+                      setUrl('');
+                      setPreview(null);
+                      setDlStatus(null);
+                    }}
                     title="Clear input"
                     className="p-1.5 rounded-lg hover:bg-white/10 text-white/40 hover:text-white cursor-pointer transition-all"
                   >
@@ -247,33 +333,76 @@ export default function App() {
             <button
               onClick={handleVerify}
               disabled={verifying || !url.trim()}
-              className="w-full sm:w-auto px-5 py-3 sm:py-3.5 rounded-xl bg-white/[0.05] border border-white/10 text-white text-xs sm:text-sm font-bold hover:bg-white/[0.1] hover:border-white/20 active:scale-95 cursor-pointer transition-all disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap shadow-sm flex items-center justify-center"
+              className="w-full sm:w-auto px-5 py-3 sm:py-3.5 rounded-xl bg-white/[0.05] border border-white/10 text-white text-xs sm:text-sm font-bold hover:bg-white/[0.1] hover:border-white/20 active:scale-95 cursor-pointer transition-all disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap shadow-sm flex items-center justify-center gap-1.5"
             >
-              {verifying ? <Loader2 className="w-4 h-4 animate-spin-custom" /> : t('verifyUrl')}
+              {verifying ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin-custom text-pink-400" />
+                  <span>{t('verifying')}</span>
+                </>
+              ) : preview ? (
+                <>
+                  <Check className="w-4 h-4 text-emerald-400" />
+                  <span>{t('verified')}</span>
+                </>
+              ) : (
+                t('verifyUrl')
+              )}
             </button>
           </div>
 
+          {/* Real-time detected platform pill */}
+          {detectedPlatform && !preview && (
+            <div className="flex items-center gap-2 mb-4 px-1">
+              <span className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${detectedPlatform.color}`}>
+                <span className="w-1.5 h-1.5 rounded-full bg-current animate-pulse" />
+                Detected: {detectedPlatform.name}
+              </span>
+              <span className="text-[11px] text-white/30 font-medium">Ready to verify or download directly</span>
+            </div>
+          )}
+
           {/* Preview Component */}
           {preview && (
-            <div className="flex flex-col xs:flex-row items-start xs:items-center gap-3 sm:gap-4 bg-white/[0.03] border border-white/10 rounded-xl p-3.5 sm:p-4 mb-5 sm:mb-6 animate-slide-up shadow-inner">
-              {preview.thumbnail && (
-                <div className="relative flex-shrink-0 w-full xs:w-28 h-36 xs:h-16">
-                  <img src={preview.thumbnail} alt="" className="w-full h-full rounded-lg object-cover border border-white/10 shadow" />
-                  {preview.duration && (
-                    <span className="absolute bottom-1 right-1 px-1.5 py-0.5 rounded bg-black/80 text-[10px] font-bold text-white/90">
+            <div className="flex flex-col xs:flex-row items-start xs:items-center gap-3.5 sm:gap-4 bg-white/[0.03] border border-white/10 rounded-xl p-3.5 sm:p-4 mt-3 mb-5 sm:mb-6 animate-slide-up shadow-inner">
+              {preview.thumbnail ? (
+                <div className="relative flex-shrink-0 w-full xs:w-28 h-36 xs:h-18 rounded-lg overflow-hidden border border-white/10 shadow">
+                  <img src={preview.thumbnail} alt="" className="w-full h-full object-cover" />
+                  {preview.duration && preview.duration !== '?' && (
+                    <span className="absolute bottom-1 right-1 px-1.5 py-0.5 rounded bg-black/85 text-[10px] font-bold text-white/90">
+                      {preview.duration}
+                    </span>
+                  )}
+                </div>
+              ) : (
+                <div className="relative flex-shrink-0 w-full xs:w-20 h-20 xs:h-18 rounded-lg bg-gradient-to-br from-pink-500/20 to-purple-600/20 border border-white/10 flex items-center justify-center shadow">
+                  <Film className="w-7 h-7 text-pink-400" />
+                  {preview.duration && preview.duration !== '?' && (
+                    <span className="absolute bottom-1 right-1 px-1.5 py-0.5 rounded bg-black/85 text-[10px] font-bold text-white/90">
                       {preview.duration}
                     </span>
                   )}
                 </div>
               )}
               <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-2 mb-1 flex-wrap">
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-pink-500/10 border border-pink-500/20 text-pink-400 text-[10px] font-extrabold uppercase tracking-wide">
+                    {preview.platform || 'Online Video'}
+                  </span>
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-[10px] font-bold">
+                    <CheckCircle className="w-2.5 h-2.5" /> Verified
+                  </span>
+                </div>
                 <p className="font-bold text-white text-xs sm:text-sm line-clamp-2 leading-snug">{preview.title}</p>
                 <p className="text-[11px] sm:text-xs text-white/40 mt-1 font-medium truncate">
-                  {[preview.uploader, 'YouTube'].filter(Boolean).join(' • ')}
+                  {[preview.uploader, preview.platform || 'Web'].filter(Boolean).join(' • ')}
+                  {preview.duration && preview.duration !== '?' ? ` • ${preview.duration}` : ''}
                 </p>
               </div>
             </div>
           )}
+
+          {!detectedPlatform && !preview && <div className="mb-4" />}
 
           {/* Mode Tabs */}
           <div className="flex gap-2.5 sm:gap-3 mb-5 sm:mb-6">
@@ -359,11 +488,16 @@ export default function App() {
                     </div>
                     {dlStatus.progress && <span className="text-pink-400 font-extrabold flex-shrink-0 ml-2">{dlStatus.progress}</span>}
                   </div>
-                  {dlStatus.progress && dlStatus.progress !== '0%' && (
+                  {dlStatus.progress && (
                     <div className="w-full h-2 bg-white/5 rounded-full overflow-hidden p-0.5 border border-white/5">
                       <div
-                        className="h-full rounded-full transition-all duration-300"
-                        style={{ width: dlStatus.progress, background: 'linear-gradient(90deg,#ff007a,#7928ca)' }}
+                        className={`h-full rounded-full transition-all duration-300 ${
+                          dlStatus.progress.endsWith('%') ? '' : 'animate-pulse'
+                        }`}
+                        style={{
+                          width: dlStatus.progress.endsWith('%') ? dlStatus.progress : '100%',
+                          background: 'linear-gradient(90deg,#ff007a,#7928ca)',
+                        }}
                       />
                     </div>
                   )}
@@ -386,12 +520,40 @@ export default function App() {
                   )}
                 </div>
               )}
-              {dlStatus.type === 'error' && (
-                <div className="flex items-center gap-2">
-                  <AlertCircle className="w-4 h-4 flex-shrink-0 text-red-400" />
-                  <span className="break-all">{dlStatus.msg}</span>
-                </div>
-              )}
+              {dlStatus.type === 'error' && (() => {
+                const isCookieError = dlStatus.msg && (
+                  dlStatus.msg.toLowerCase().includes('cookie') ||
+                  dlStatus.msg.toLowerCase().includes('logged-in') ||
+                  dlStatus.msg.toLowerCase().includes('login') ||
+                  dlStatus.msg.toLowerCase().includes('geo-restrict') ||
+                  dlStatus.msg.toLowerCase().includes('blocked')
+                );
+                return isCookieError ? (
+                  <div className="space-y-2.5">
+                    <div className="flex items-start gap-2">
+                      <AlertCircle className="w-4 h-4 flex-shrink-0 text-red-400 mt-0.5" />
+                      <span className="break-words leading-relaxed">{dlStatus.msg}</span>
+                    </div>
+                    <div className="rounded-lg bg-amber-500/10 border border-amber-500/25 p-3 text-amber-300 text-xs space-y-1.5">
+                      <div className="font-bold text-amber-200 flex items-center gap-1.5">
+                        🍪 How to unlock this content:
+                      </div>
+                      <ol className="list-decimal list-inside space-y-1 text-amber-300/90">
+                        <li>Install <span className="font-semibold text-amber-200">"Get cookies.txt LOCALLY"</span> in Chrome</li>
+                        <li>Log in to TikTok in Chrome</li>
+                        <li>Click the extension → Export cookies</li>
+                        <li>Save as <code className="bg-black/30 px-1 py-0.5 rounded text-amber-100">tiktok_cookies.txt</code> in the app folder</li>
+                        <li>Restart the backend &amp; try again</li>
+                      </ol>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-2">
+                    <AlertCircle className="w-4 h-4 flex-shrink-0 text-red-400" />
+                    <span className="break-all">{dlStatus.msg}</span>
+                  </div>
+                );
+              })()}
             </div>
           )}
 

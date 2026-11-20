@@ -10,8 +10,11 @@ export default defineConfig({
   server: {
     port: 3000,
     proxy: {
-      // All /api/* requests proxied to Node.js backend
-      '/api': 'http://localhost:4000',
+      // All /api/* requests proxied to Node.js backend (use 127.0.0.1 to avoid Windows IPv6 ::1 resolution issues)
+      '/api': {
+        target: 'http://127.0.0.1:4000',
+        changeOrigin: true,
+      },
     },
   },
 })

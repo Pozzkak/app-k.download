@@ -1,0 +1,63 @@
+====================================================================
+  HOW TO UNLOCK TIKTOK SHORT DRAMA DOWNLOADS
+====================================================================
+
+TikTok Short Drama episodes (/shortdrama/episode/...) require your
+TikTok account session to be passed as browser cookies.
+
+STEP 1 — Install the Chrome Extension
+--------------------------------------
+  "Get cookies.txt LOCALLY"
+  https://chromewebstore.google.com/detail/get-cookiestxt-locally/cclelndahbckbenkjhflpdbgdldlbecc
+
+STEP 2 — Log in to TikTok
+--------------------------------------
+  1. Open Chrome
+  2. Go to https://www.tiktok.com
+  3. Log in to your TikTok account
+
+STEP 3 — Export cookies
+--------------------------------------
+  1. While on www.tiktok.com, click the extension icon
+  2. Click "Export" or "Get cookies.txt"
+  3. Save the file
+
+STEP 4 — Place the file in the app folder
+--------------------------------------
+  Rename the file to:   tiktok_cookies.txt
+  Place it here:        D:\Website\Ytd\tiktok_cookies.txt
+
+STEP 5 — Restart the backend
+--------------------------------------
+  Close the terminal windows and double-click start.bat again.
+
+====================================================================
+  HOW TO UNLOCK OTHER PLATFORMS (Facebook private, Instagram login)
+====================================================================
+
+For Facebook, Instagram, or other sites that require login:
+  1. Follow the same steps above but on the respective site
+  2. Save the exported file as:  cookies.txt
+  3. Place it here:              D:\Website\Ytd\cookies.txt
+
+The app will automatically detect and use whichever file is present.
+
+====================================================================
+  WHAT DOWNLOAD APIS ARE TRIED (in order)
+====================================================================
+
+For TikTok URLs, the app tries these strategies automatically:
+
+  1. TikWM API         — fast, no login needed (works for most videos)
+  2. SnapTik API       — alternative downloader
+  3. SSSTik API        — alternative downloader
+  4. Musicaldown API   — alternative downloader
+  5. TikTok Mobile API — simulates Android app (may work for dramas)
+  6. HTML scraping     — with cookies if available
+  7. yt-dlp            — with cookies if available
+
+Short Drama episodes fall through to step 5–7, which is why cookies
+help significantly.
+
+====================================================================
+

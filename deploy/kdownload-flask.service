@@ -1,0 +1,18 @@
+[Unit]
+Description=K-Download Python Flask Backend
+After=network.target
+
+[Service]
+Type=simple
+User=www-data
+WorkingDirectory=/var/www/kdownload
+ExecStart=/var/www/kdownload/venv/bin/python server.py
+Restart=on-failure
+RestartSec=5
+StandardOutput=syslog
+StandardError=syslog
+SyslogIdentifier=kdownload-flask
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=multi-user.target
