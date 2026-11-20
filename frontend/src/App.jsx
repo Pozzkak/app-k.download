@@ -26,6 +26,7 @@ const SUPPORTED_SITES = [
   { name: 'Facebook', color: '#1877f2', badge: 'fb' },
   { name: 'Instagram', color: '#e1306c', badge: 'ig' },
   { name: 'X / Twitter', color: '#1da1f2', badge: 'x' },
+  { name: 'Suno AI', color: '#f59e0b', badge: '🎵' },
   { name: 'Reddit', color: '#ff4500', badge: 'rd' },
   { name: 'Vimeo', color: '#1ab7ea', badge: 'vm' },
   { name: 'Direct MP4 / Web', color: '#10b981', badge: 'web' },
@@ -66,6 +67,12 @@ function detectPlatform(rawUrl) {
   }
   if (str.includes('bilibili.com') || str.includes('b23.tv')) {
     return { name: 'Bilibili', color: 'text-sky-400 bg-sky-500/10 border-sky-500/30' };
+  }
+  if (str.includes('suno.com') || str.includes('suno.ai') || str.includes('audiopipe.suno') || str.includes('cdn1.suno')) {
+    return { name: 'Suno AI Music', color: 'text-amber-400 bg-amber-500/10 border-amber-500/30' };
+  }
+  if (str.includes('soundcloud.com')) {
+    return { name: 'SoundCloud', color: 'text-orange-400 bg-orange-500/10 border-orange-500/30' };
   }
   if (str.includes('.mp4') || str.includes('.webm') || str.includes('.m3u8') || str.includes('.mov') || str.includes('.mkv') || str.includes('.flv')) {
     return { name: 'Direct Video Stream', color: 'text-emerald-400 bg-emerald-500/10 border-emerald-500/30' };
@@ -413,11 +420,10 @@ export default function App() {
               <button
                 key={m}
                 onClick={() => setMode(m)}
-                className={`flex-1 py-3 sm:py-3.5 rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 sm:gap-2 border cursor-pointer transition-all active:scale-[0.98] ${
-                  mode === m
-                    ? 'border-pink-500/70 text-white shadow-lg shadow-pink-500/10'
-                    : 'border-white/10 text-white/40 hover:text-white/70 hover:border-white/20 bg-white/[0.02]'
-                }`}
+                className={`flex-1 py-3 sm:py-3.5 rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 sm:gap-2 border cursor-pointer transition-all active:scale-[0.98] ${mode === m
+                  ? 'border-pink-500/70 text-white shadow-lg shadow-pink-500/10'
+                  : 'border-white/10 text-white/40 hover:text-white/70 hover:border-white/20 bg-white/[0.02]'
+                  }`}
                 style={mode === m ? { background: 'linear-gradient(135deg, rgba(255,0,122,0.12), rgba(121,40,202,0.08))' } : {}}
               >
                 <span className={mode === m ? 'text-pink-400' : 'text-white/40'}>{icon}</span>
@@ -441,18 +447,16 @@ export default function App() {
                 <button
                   key={q.val}
                   onClick={() => setQuality(q.val)}
-                  className={`px-3 py-2 sm:px-4 sm:py-2 rounded-xl text-[11px] sm:text-xs font-bold border cursor-pointer transition-all active:scale-95 flex items-center justify-center gap-1.5 ${
-                    quality === q.val
-                      ? 'border-transparent text-white shadow-lg'
-                      : 'border-white/10 text-white/40 hover:text-white/70 hover:border-white/20 bg-white/[0.02]'
-                  }`}
+                  className={`px-3 py-2 sm:px-4 sm:py-2 rounded-xl text-[11px] sm:text-xs font-bold border cursor-pointer transition-all active:scale-95 flex items-center justify-center gap-1.5 ${quality === q.val
+                    ? 'border-transparent text-white shadow-lg'
+                    : 'border-white/10 text-white/40 hover:text-white/70 hover:border-white/20 bg-white/[0.02]'
+                    }`}
                   style={quality === q.val ? { background: 'linear-gradient(135deg,#ff007a,#7928ca)', boxShadow: '0 4px 18px rgba(255,0,122,0.3)' } : {}}
                 >
                   <span className="truncate">{q.label}</span>
                   {q.badge && (
-                    <span className={`px-1 py-0.2 rounded text-[9px] font-extrabold uppercase flex-shrink-0 ${
-                      quality === q.val ? 'bg-white/20 text-white' : 'bg-white/5 text-white/30'
-                    }`}>
+                    <span className={`px-1 py-0.2 rounded text-[9px] font-extrabold uppercase flex-shrink-0 ${quality === q.val ? 'bg-white/20 text-white' : 'bg-white/5 text-white/30'
+                      }`}>
                       {q.badge}
                     </span>
                   )}
@@ -474,11 +478,10 @@ export default function App() {
 
           {/* Status Box */}
           {dlStatus && (
-            <div className={`mt-4 sm:mt-5 rounded-xl p-3.5 sm:p-4 text-xs sm:text-sm font-medium animate-slide-up ${
-              dlStatus.type === 'success' ? 'bg-emerald-500/10 border border-emerald-500/20 text-emerald-400' :
-              dlStatus.type === 'error'   ? 'bg-red-500/10 border border-red-500/20 text-red-400' :
-                                            'bg-white/[0.03] border border-white/10 text-white/70'
-            }`}>
+            <div className={`mt-4 sm:mt-5 rounded-xl p-3.5 sm:p-4 text-xs sm:text-sm font-medium animate-slide-up ${dlStatus.type === 'success' ? 'bg-emerald-500/10 border border-emerald-500/20 text-emerald-400' :
+              dlStatus.type === 'error' ? 'bg-red-500/10 border border-red-500/20 text-red-400' :
+                'bg-white/[0.03] border border-white/10 text-white/70'
+              }`}>
               {dlStatus.type === 'loading' && (
                 <div className="space-y-2">
                   <div className="flex items-center justify-between">
@@ -491,9 +494,8 @@ export default function App() {
                   {dlStatus.progress && (
                     <div className="w-full h-2 bg-white/5 rounded-full overflow-hidden p-0.5 border border-white/5">
                       <div
-                        className={`h-full rounded-full transition-all duration-300 ${
-                          dlStatus.progress.endsWith('%') ? '' : 'animate-pulse'
-                        }`}
+                        className={`h-full rounded-full transition-all duration-300 ${dlStatus.progress.endsWith('%') ? '' : 'animate-pulse'
+                          }`}
                         style={{
                           width: dlStatus.progress.endsWith('%') ? dlStatus.progress : '100%',
                           background: 'linear-gradient(90deg,#ff007a,#7928ca)',

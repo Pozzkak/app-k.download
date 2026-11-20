@@ -947,8 +947,145 @@ def resolve_webpage_media(url: str, depth: int = 0) -> dict | None:
     return None
 
 
+def resolve_suno_fallback(url: str) -> dict | None:
+    """Extract audio from Suno AI music pages.
+    URL formats: suno.com/s/{id}  |  suno.com/song/{uuid}
+    CDN pattern: cdn1.suno.ai/{uuid}.mp3  |  cloudfront.net/.../{uuid}.m4a
+    Strategies:
+      1. Follow redirects and extract 36-char song UUID
+      2. Direct CDN MP3 check (cdn1.suno.ai / cdn2.suno.ai)
+      3. Scrape page HTML for title, cover, and streaming media URLs
+      4. Detect Suno DRM protection (Eden / 1.0.0 encoding) and provide actionable info
+    """
+    clean_url = follow_redirects(url)
+    ctx = ssl._create_unverified_context()
+
+    # ── Extract clip UUID from URL or page redirect ──────────────────────
+    clip_id = None
+    uuid_m = re.search(r'([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})', clean_url, re.I)
+    if uuid_m:
+        clip_id = uuid_m.group(1).lower()
+
+    hdrs = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
+        "Accept": "*/*",
+        "Referer": "https://suno.com/",
+        "Origin": "https://suno.com",
+    }
+
+    def _make_result(audio_url, title, image_url="", uploader="Suno AI", dur=0, error=None):
+        d = f"{int(dur)//60}:{int(dur)%60:02d}" if dur else "?"
+        res = {
+            "stream_url": audio_url,
+            "title": (title or "Suno AI Song")[:120],
+            "thumbnail": image_url or "",
+            "platform": "Suno AI",
+            "duration": d,
+            "uploader": uploader or "Suno AI",
+            "headers": {"Referer": "https://suno.com/", "User-Agent": hdrs["User-Agent"]},
+            "page_url": clean_url,
+        }
+        if error:
+            res["error"] = error
+        return res
+
+    # ── Strategy 1: Direct CDN MP3 (for public unencrypted tracks) ────────
+    if clip_id:
+        for cdn_host in ["cdn1.suno.ai", "cdn2.suno.ai"]:
+            cdn_mp3 = f"https://{cdn_host}/{clip_id}.mp3"
+            try:
+                req = urllib.request.Request(cdn_mp3, headers=hdrs, method="HEAD")
+                with urllib.request.urlopen(req, timeout=6, context=ctx) as r:
+                    if r.status == 200:
+                        return _make_result(cdn_mp3, f"Suno Song {clip_id[:8]}")
+            except Exception:
+                pass
+
+    # ── Strategy 2: Scrape page HTML for title, artwork, and streams ─────
+    try:
+        page_hdrs = {**hdrs, "Accept": "text/html,application/xhtml+xml,*/*;q=0.8", "Accept-Language": "en-US,en;q=0.9"}
+        req = urllib.request.Request(clean_url, headers=page_hdrs)
+        with urllib.request.urlopen(req, timeout=12, context=ctx) as r:
+            final_page_url = r.geturl()
+            html = r.read().decode("utf-8", errors="ignore")
+
+        # Update clip_id if redirect revealed UUID
+        if not clip_id:
+            m_uuid = re.search(r'([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})', final_page_url, re.I)
+            if m_uuid:
+                clip_id = m_uuid.group(1).lower()
+
+        # Parse title
+        t_m = re.search(r'<title>(.*?)</title>', html, re.I)
+        page_title = ""
+        if t_m:
+            page_title = html_lib.unescape(t_m.group(1)).split("|")[0].strip()
+            # Remove trailing author info from title if present
+            page_title = re.sub(r'\s+by\s+[^|]+$', '', page_title).strip()
+
+        # Parse cover image
+        img_m = re.search(r'(https://cdn\d*\.suno\.(?:ai|com)/image(?:_large)?_[A-Za-z0-9_-]+\.(?:jpeg|jpg|png|webp))', html)
+        image_url = img_m.group(1).rstrip('\\').strip() if img_m else ""
+
+        # Scan for direct audio URLs
+        audio_patterns = [
+            r'(https://[a-z0-9]+\.cloudfront\.net/[^"\'\s\\]+\.(?:m4a|mp3|aac|ogg|wav))',
+            r'(https://cdn\d*\.suno\.(?:ai|com)/[^"\'\s\\]+\.(?:m4a|mp3|aac|ogg|wav))',
+            r'(https://audiopipe\.suno\.ai/[^"\'\s\\]+)',
+        ]
+        found_audios = []
+        for p in audio_patterns:
+            for m_aud in re.findall(p, html):
+                cleaned = m_aud.rstrip('\\').strip()
+                if cleaned not in found_audios and not cleaned.endswith('sil-100.mp3'):
+                    found_audios.append(cleaned)
+
+        # Check if track uses Suno Eden DRM (1.0.0 encoding)
+        has_drm = ('"encoding":"1.0.0"' in html or 'm4a-opus' in html or 'eden' in html.lower())
+
+        # Test found audios
+        for aud in found_audios:
+            try:
+                test_req = urllib.request.Request(aud, headers=hdrs)
+                test_req.add_header("Range", "bytes=0-1024")
+                with urllib.request.urlopen(test_req, timeout=5, context=ctx) as tr:
+                    if tr.status in (200, 206):
+                        initial_bytes = tr.read(16)
+                        # Ensure not encrypted garbage if DRM flagged
+                        if not has_drm or initial_bytes.startswith(b'ftyp') or initial_bytes.startswith(b'ID3') or initial_bytes.startswith(b'\xff\xfb'):
+                            return _make_result(aud, page_title, image_url)
+            except Exception:
+                pass
+
+        # If clip_id is known, retry CDN direct MP3
+        if clip_id:
+            for cdn_host in ["cdn1.suno.ai", "cdn2.suno.ai"]:
+                cdn_mp3 = f"https://{cdn_host}/{clip_id}.mp3"
+                try:
+                    req2 = urllib.request.Request(cdn_mp3, headers=hdrs, method="HEAD")
+                    with urllib.request.urlopen(req2, timeout=5, context=ctx) as r2:
+                        if r2.status == 200:
+                            return _make_result(cdn_mp3, page_title or f"Suno Song {clip_id[:8]}", image_url)
+                except Exception:
+                    pass
+
+        # If page was successfully parsed but stream is DRM-protected
+        if has_drm:
+            err_msg = (
+                "This Suno AI track is protected by Suno Eden DRM encryption. "
+                "Suno requires an active logged-in browser session to decrypt this track. "
+                "Save your Suno cookies to 'cookies.txt' in the app directory, or use a public Suno song link."
+            )
+            return _make_result("", page_title or "Suno AI Protected Track", image_url, error=err_msg)
+
+    except Exception as e:
+        pass
+
+    return None
+
+
 def resolve_any_media(url: str) -> dict | None:
-    """Master fallback resolver: Direct links, TikTok, Facebook, Instagram, and any web video."""
+    """Master fallback resolver: Direct links, TikTok, Facebook, Instagram, Suno, and any web video."""
     clean = extract_clean_url(url)
     if not clean:
         return None
@@ -978,7 +1115,13 @@ def resolve_any_media(url: str) -> dict | None:
         if ig:
             return ig
 
-    # 5. Generic Web video resolver
+    # 5. Suno AI music
+    if "suno.com" in lower or "suno.ai" in lower:
+        suno = resolve_suno_fallback(clean)
+        if suno:
+            return suno
+
+    # 6. Generic Web video resolver
     return resolve_webpage_media(clean)
 
 
@@ -1106,6 +1249,25 @@ def run_download(task_id: str, url: str, mode: str, quality: str):
                     mode,
                     quality,
                     tt_res.get("headers"),
+                )
+                return
+
+    # 1.6. Suno AI fast-path (yt-dlp doesn't support Suno — go direct)
+    if "suno.com" in clean_url.lower() or "suno.ai" in clean_url.lower():
+        suno_res = resolve_suno_fallback(clean_url)
+        if suno_res:
+            if suno_res.get("error"):
+                raise RuntimeError(suno_res["error"])
+            if suno_res.get("stream_url"):
+                with resolved_cache_lock:
+                    resolved_cache[clean_url] = suno_res
+                download_with_ffmpeg(
+                    task_id,
+                    suno_res["stream_url"],
+                    suno_res.get("title", "Suno AI Song"),
+                    mode,
+                    quality,
+                    suno_res.get("headers"),
                 )
                 return
 
@@ -1328,6 +1490,14 @@ def get_info(url: str) -> dict:
                     resolved_cache[cand] = tt_res
                 return tt_res
 
+    # 2.7. Suno AI fast-path (before yt-dlp which doesn't support Suno)
+    if "suno.com" in clean_url.lower() or "suno.ai" in clean_url.lower():
+        suno_res = resolve_suno_fallback(clean_url)
+        if suno_res:
+            with resolved_cache_lock:
+                resolved_cache[clean_url] = suno_res
+            return suno_res
+
     # 3. Try yt-dlp extraction across candidates
     for cand in candidates:
         try:
@@ -1404,6 +1574,10 @@ def get_info(url: str) -> dict:
                     platform = "Pinterest"
                 elif "threads" in extractor_id or "threads.net" in domain:
                     platform = "Threads"
+                elif "suno" in extractor_id or "suno.com" in domain or "suno.ai" in domain:
+                    platform = "Suno AI"
+                elif "soundcloud" in extractor_id or "soundcloud.com" in domain:
+                    platform = "SoundCloud"
                 elif any(ext in parsed_path.lower() for ext in DIRECT_VIDEO_EXTENSIONS):
                     platform = "Direct Video Link"
                 elif "generic" in extractor_id:
