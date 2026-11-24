@@ -160,6 +160,10 @@ export default function App() {
       setDlStatus({ type: 'error', msg: t('enterUrlError') });
       return;
     }
+    if (!preview) {
+      setDlStatus({ type: 'error', msg: t('verifyFirstError') });
+      return;
+    }
     setDownloading(true);
     setDlStatus({ type: 'loading', msg: 'Initializing stream download…', progress: '0%' });
 
@@ -340,11 +344,20 @@ export default function App() {
             <button
               onClick={handleVerify}
               disabled={verifying || !url.trim()}
-              className="w-full sm:w-auto px-5 py-3 sm:py-3.5 rounded-xl bg-white/[0.05] border border-white/10 text-white text-xs sm:text-sm font-bold hover:bg-white/[0.1] hover:border-white/20 active:scale-95 cursor-pointer transition-all disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap shadow-sm flex items-center justify-center gap-1.5"
+              className={`w-full sm:w-auto px-5 py-3 sm:py-3.5 rounded-xl text-xs sm:text-sm font-bold active:scale-95 cursor-pointer transition-all disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap shadow-sm flex items-center justify-center gap-1.5 ${
+                !preview && url.trim()
+                  ? 'text-white border-transparent shadow-lg shadow-pink-500/25 hover:opacity-95'
+                  : 'bg-white/[0.05] border border-white/10 text-white hover:bg-white/[0.1] hover:border-white/20'
+              }`}
+              style={
+                !preview && url.trim()
+                  ? { background: 'linear-gradient(135deg,#ff007a,#7928ca)', boxShadow: '0 4px 18px rgba(255,0,122,0.35)' }
+                  : {}
+              }
             >
               {verifying ? (
                 <>
-                  <Loader2 className="w-4 h-4 animate-spin-custom text-pink-400" />
+                  <Loader2 className="w-4 h-4 animate-spin-custom text-white" />
                   <span>{t('verifying')}</span>
                 </>
               ) : preview ? (
@@ -365,7 +378,7 @@ export default function App() {
                 <span className="w-1.5 h-1.5 rounded-full bg-current animate-pulse" />
                 Detected: {detectedPlatform.name}
               </span>
-              <span className="text-[11px] text-white/30 font-medium">Ready to verify or download directly</span>
+              <span className="text-[11px] text-white/30 font-medium">Click &apos;Verify Link&apos; to prepare download</span>
             </div>
           )}
 
@@ -465,16 +478,18 @@ export default function App() {
             </div>
           </div>
 
-          {/* Start Download Button */}
-          <button
-            onClick={handleDownload}
-            disabled={downloading}
-            className="w-full py-3.5 sm:py-4 rounded-xl font-bold text-white text-sm sm:text-base flex items-center justify-center gap-2 sm:gap-2.5 cursor-pointer transition-all disabled:opacity-50 disabled:cursor-not-allowed hover:opacity-95 active:scale-[0.98] shadow-xl"
-            style={{ background: 'linear-gradient(135deg,#ff007a,#7928ca)', boxShadow: '0 8px 32px rgba(255,0,122,0.35)' }}
-          >
-            {downloading ? <Loader2 className="w-4 h-4 sm:w-5 sm:h-5 animate-spin-custom" /> : <Download className="w-4 h-4 sm:w-5 sm:h-5" />}
-            <span>{downloading ? t('processing') : t('startDownload')}</span>
-          </button>
+          {/* Start Download Button — only show after verification succeeds */}
+          {preview && (
+            <button
+              onClick={handleDownload}
+              disabled={downloading}
+              className="w-full py-3.5 sm:py-4 rounded-xl font-bold text-white text-sm sm:text-base flex items-center justify-center gap-2 sm:gap-2.5 cursor-pointer transition-all disabled:opacity-50 disabled:cursor-not-allowed hover:opacity-95 active:scale-[0.98] shadow-xl animate-slide-up"
+              style={{ background: 'linear-gradient(135deg,#ff007a,#7928ca)', boxShadow: '0 8px 32px rgba(255,0,122,0.35)' }}
+            >
+              {downloading ? <Loader2 className="w-4 h-4 sm:w-5 sm:h-5 animate-spin-custom" /> : <Download className="w-4 h-4 sm:w-5 sm:h-5" />}
+              <span>{downloading ? t('processing') : t('startDownload')}</span>
+            </button>
+          )}
 
           {/* Status Box */}
           {dlStatus && (

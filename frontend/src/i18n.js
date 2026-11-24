@@ -32,6 +32,7 @@ export const translations = {
     processing:     'Processing Stream…',
     saveToDevice:   'Save File to Device',
     enterUrlError:  'Please enter a valid video link from any website.',
+    verifyFirstError: 'Please verify the link first before downloading.',
 
     // Nav
     about:       'About',
@@ -102,6 +103,7 @@ export const translations = {
     processing:     'កំពុងដំណើរការ…',
     saveToDevice:   'រក្សាទុកឯកសារ',
     enterUrlError:  'សូមបញ្ចូលតំណវីដេអូត្រឹមត្រូវពីវេបសាយណាមួយ។',
+    verifyFirstError: 'សូមផ្ទៀងផ្ទាត់តំណជាមុនសិន មុននឹងទាញយក។',
 
     // Nav
     about:       'អំពី',
