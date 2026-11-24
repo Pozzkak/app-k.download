@@ -384,8 +384,8 @@ def resolve_tiktok_fallback(url: str) -> dict | None:
             "page_url": clean_url,
         }
 
-    # Try all candidates + original URL with every API
-    all_try_urls = list(dict.fromkeys(candidates + [clean_url]))
+    # Try at most 2 candidates to ensure instant response times
+    all_try_urls = [clean_url] + [c for c in candidates if c != clean_url][:1]
 
     for try_url in all_try_urls:
         enc = urllib.parse.quote(try_url, safe="")
@@ -398,7 +398,7 @@ def resolve_tiktok_fallback(url: str) -> dict | None:
                 "Accept": "application/json",
                 "Referer": "https://www.tikwm.com/",
             })
-            with urllib.request.urlopen(req, timeout=10, context=ctx) as res:
+            with urllib.request.urlopen(req, timeout=3, context=ctx) as res:
                 data = json.loads(res.read().decode("utf-8", errors="ignore"))
             if data.get("code") == 0 and data.get("data"):
                 d = data["data"]
@@ -422,7 +422,7 @@ def resolve_tiktok_fallback(url: str) -> dict | None:
                 "Referer": "https://snaptik.app/",
                 "X-Requested-With": "XMLHttpRequest",
             })
-            with urllib.request.urlopen(req, timeout=10, context=ctx) as res:
+            with urllib.request.urlopen(req, timeout=3, context=ctx) as res:
                 snap_data = json.loads(res.read().decode("utf-8", errors="ignore"))
             # snaptik returns {data: {..}, error:0}
             if snap_data.get("error") == 0:
@@ -445,7 +445,7 @@ def resolve_tiktok_fallback(url: str) -> dict | None:
                 "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
                 "HX-Request": "true",
             })
-            with urllib.request.urlopen(req, timeout=10, context=ctx) as res:
+            with urllib.request.urlopen(req, timeout=3, context=ctx) as res:
                 sss_html = res.read().decode("utf-8", errors="ignore")
             # Parse video link from returned HTML fragment
             vm = re.search(r'href=["\']?(https?://[^"\'>\s]+\.mp4[^"\'>\s]*)', sss_html)
@@ -470,7 +470,7 @@ def resolve_tiktok_fallback(url: str) -> dict | None:
                 "Origin": "https://musicaldown.com",
                 "Content-Type": "application/x-www-form-urlencoded",
             })
-            with urllib.request.urlopen(req, timeout=10, context=ctx) as res:
+            with urllib.request.urlopen(req, timeout=3, context=ctx) as res:
                 md_html = res.read().decode("utf-8", errors="ignore")
             vm = re.search(r'href=["\']?(https://[^"\'>\s]+(?:tiktok|musicaldown)[^"\'>\s]*\.mp4[^"\'>\s]*)', md_html)
             if not vm:
@@ -1442,19 +1442,97 @@ def run_download(task_id: str, url: str, mode: str, quality: str):
         tasks[task_id].update({"status": "error", "error": err_msg.strip()})
 
 
+def fast_verify_oembed(url: str) -> dict | None:
+    """Instantly fetch title, author, thumbnail via fast public oEmbed endpoints in ~200ms."""
+    lower = url.lower()
+    ctx = ssl._create_unverified_context()
+    hdrs = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"}
+
+    # 1. YouTube oEmbed (~200ms)
+    if "youtube.com" in lower or "youtu.be" in lower:
+        try:
+            enc = urllib.parse.quote(url, safe="")
+            oe = f"https://www.youtube.com/oembed?url={enc}&format=json"
+            req = urllib.request.Request(oe, headers=hdrs)
+            with urllib.request.urlopen(req, timeout=2.5, context=ctx) as r:
+                d = json.loads(r.read())
+            v_m = re.search(r'(?:v=|youtu\.be/|shorts/)([a-zA-Z0-9_-]{11})', url)
+            vid = v_m.group(1) if v_m else ""
+            thumb = f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg" if vid else (d.get("thumbnail_url") or "")
+            return {
+                "title": d.get("title") or "YouTube Video",
+                "duration": "?",
+                "thumbnail": thumb,
+                "uploader": d.get("author_name") or "YouTube Creator",
+                "platform": "YouTube",
+                "url": url,
+            }
+        except Exception:
+            pass
+
+    # 2. Vimeo oEmbed (~250ms)
+    if "vimeo.com" in lower:
+        try:
+            enc = urllib.parse.quote(url, safe="")
+            oe = f"https://vimeo.com/api/oembed.json?url={enc}"
+            req = urllib.request.Request(oe, headers=hdrs)
+            with urllib.request.urlopen(req, timeout=2.5, context=ctx) as r:
+                d = json.loads(r.read())
+            sec = int(d.get("duration", 0))
+            dur = f"{sec // 60}:{sec % 60:02d}" if sec else "?"
+            return {
+                "title": d.get("title") or "Vimeo Video",
+                "duration": dur,
+                "thumbnail": d.get("thumbnail_url") or "",
+                "uploader": d.get("author_name") or "Vimeo Creator",
+                "platform": "Vimeo",
+                "url": url,
+            }
+        except Exception:
+            pass
+
+    # 3. SoundCloud oEmbed (~200ms)
+    if "soundcloud.com" in lower:
+        try:
+            enc = urllib.parse.quote(url, safe="")
+            oe = f"https://soundcloud.com/oembed?url={enc}&format=json"
+            req = urllib.request.Request(oe, headers=hdrs)
+            with urllib.request.urlopen(req, timeout=2.5, context=ctx) as r:
+                d = json.loads(r.read())
+            return {
+                "title": d.get("title") or "SoundCloud Track",
+                "duration": "?",
+                "thumbnail": d.get("thumbnail_url") or "",
+                "uploader": d.get("author_name") or "SoundCloud Artist",
+                "platform": "SoundCloud",
+                "url": url,
+            }
+        except Exception:
+            pass
+
+    return None
+
+
 def get_info(url: str) -> dict:
     """Fetch video metadata: title, duration, thumbnail, and detected platform from any link."""
-    clean_url = follow_redirects(extract_clean_url(url))
-    if not clean_url:
+    raw_clean = extract_clean_url(url)
+    if not raw_clean:
         return {"error": "Invalid or empty URL provided"}
+
+    # Only follow redirects for known shorteners to avoid 2-6s latency penalty on standard URLs
+    short_markers = ["youtu.be/", "vm.tiktok.com/", "vt.tiktok.com/", "fb.watch/", "t.co/", "bit.ly/", "tinyurl.com/", "/s/", "/share/"]
+    if any(m in raw_clean.lower() for m in short_markers):
+        clean_url = follow_redirects(raw_clean)
+    else:
+        clean_url = raw_clean
 
     candidates = normalize_tiktok_url(clean_url) if "tiktok.com" in clean_url.lower() else [clean_url]
     if clean_url not in candidates:
         candidates.append(clean_url)
 
-    # 1. First check resolved cache across all candidates
+    # 1. First check resolved cache across all candidates (instant, 0ms)
     with resolved_cache_lock:
-        for c in candidates + [url]:
+        for c in candidates + [url, raw_clean]:
             if c in resolved_cache:
                 cached = resolved_cache[c]
                 return {
@@ -1466,7 +1544,7 @@ def get_info(url: str) -> dict:
                     "url": clean_url,
                 }
 
-    # 2. Check direct media files (instant detection)
+    # 2. Check direct media files (instant detection, 0ms)
     direct = check_direct_video_url(clean_url)
     if direct:
         with resolved_cache_lock:
@@ -1480,15 +1558,20 @@ def get_info(url: str) -> dict:
             "url": clean_url,
         }
 
-    # 2.5. Dedicated fast-path for TikTok links (TikWM API & deep HTML payload parsing)
+    # 2.3. Blazing fast instant oEmbed verification (< 300ms for YouTube, Vimeo, SoundCloud)
+    fast_meta = fast_verify_oembed(clean_url)
+    if fast_meta:
+        with resolved_cache_lock:
+            resolved_cache[clean_url] = fast_meta
+        return fast_meta
+
+    # 2.5. Fast-path for TikTok links
     if "tiktok.com" in clean_url.lower():
-        for cand in candidates:
-            tt_res = resolve_tiktok_fallback(cand)
-            if tt_res:
-                with resolved_cache_lock:
-                    resolved_cache[clean_url] = tt_res
-                    resolved_cache[cand] = tt_res
-                return tt_res
+        tt_res = resolve_tiktok_fallback(clean_url)
+        if tt_res:
+            with resolved_cache_lock:
+                resolved_cache[clean_url] = tt_res
+            return tt_res
 
     # 2.7. Suno AI fast-path (before yt-dlp which doesn't support Suno)
     if "suno.com" in clean_url.lower() or "suno.ai" in clean_url.lower():
@@ -1498,8 +1581,8 @@ def get_info(url: str) -> dict:
                 resolved_cache[clean_url] = suno_res
             return suno_res
 
-    # 3. Try yt-dlp extraction across candidates
-    for cand in candidates:
+    # 3. Optimized yt-dlp extraction (fast metadata mode, tight socket timeout)
+    for cand in [clean_url] + [c for c in candidates if c != clean_url][:1]:
         try:
             import yt_dlp
             opts = dict(YTDLP_COMMON_OPTS)
@@ -1507,7 +1590,10 @@ def get_info(url: str) -> dict:
                 "quiet": True,
                 "no_warnings": True,
                 "noplaylist": True,
-                "format_sort": ["res", "ext:mp4:m4a", "codec:h264:m4a"],
+                "skip_download": True,
+                "socket_timeout": 5,
+                "retries": 1,
+                "lazy_playlist": True,
             })
             if FFMPEG_DIR:
                 opts["ffmpeg_location"] = FFMPEG_DIR
