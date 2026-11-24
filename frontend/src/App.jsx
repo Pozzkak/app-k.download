@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { Link, Loader2, Download, CheckCircle, AlertCircle, Clipboard, X, Sparkles, Film, Music, ShieldCheck, Globe, Play, Check } from 'lucide-react';
+import { Link, Loader2, Download, CheckCircle, AlertCircle, Clipboard, X, Sparkles, Film, Music, ShieldCheck, Globe, Play, Check, Share2 } from 'lucide-react';
 import { fetchInfo, startDownload, pollStatus, getDbHistory, getFileUrl } from './api';
 import Header from './components/Header';
 import Footer from './components/Footer';
@@ -538,6 +538,33 @@ export default function App() {
                 </div>
               )}
               {dlStatus.type === 'error' && (() => {
+                const isShortDrama = dlStatus.msg && (
+                  dlStatus.msg.toLowerCase().includes('short drama') ||
+                  dlStatus.msg.toLowerCase().includes('shortdrama') ||
+                  url.toLowerCase().includes('shortdrama')
+                );
+                if (isShortDrama) {
+                  return (
+                    <div className="space-y-3">
+                      <div className="flex items-start gap-2">
+                        <AlertCircle className="w-4 h-4 flex-shrink-0 text-red-400 mt-0.5" />
+                        <span className="break-words leading-relaxed">{dlStatus.msg}</span>
+                      </div>
+                      <div className="rounded-xl bg-pink-500/10 border border-pink-500/25 p-3.5 text-pink-200 text-xs space-y-2">
+                        <div className="font-bold text-pink-300 flex items-center gap-1.5 text-xs sm:text-sm">
+                          <Share2 className="w-4 h-4 text-pink-400" /> {t('shortDramaTitle')}
+                        </div>
+                        <ol className="list-decimal list-inside space-y-1.5 text-white/80 pl-1">
+                          <li>{t('shortDramaStep1')}</li>
+                          <li><span className="text-pink-300 font-semibold">{t('shortDramaStep2')}</span></li>
+                          <li>{t('shortDramaStep3')}</li>
+                          <li><span className="text-emerald-400 font-semibold">{t('shortDramaStep4')}</span></li>
+                        </ol>
+                      </div>
+                    </div>
+                  );
+                }
+
                 const isCookieError = dlStatus.msg && (
                   dlStatus.msg.toLowerCase().includes('cookie') ||
                   dlStatus.msg.toLowerCase().includes('logged-in') ||

@@ -34,6 +34,13 @@ export const translations = {
     enterUrlError:  'Please enter a valid video link from any website.',
     verifyFirstError: 'Please verify the link first before downloading.',
 
+    // Short Drama Guide
+    shortDramaTitle: 'How to Download TikTok Short Dramas:',
+    shortDramaStep1: 'On the TikTok video player, find the icons on the right (below Like/Comment).',
+    shortDramaStep2: 'Click the Share button (arrow icon ↗).',
+    shortDramaStep3: "Select 'Copy link' to copy the episode's direct video link.",
+    shortDramaStep4: 'Paste that copied link here and click Verify Link!',
+
     // Nav
     about:       'About',
     contact:     'Contact',
@@ -104,6 +111,13 @@ export const translations = {
     saveToDevice:   'រក្សាទុកឯកសារ',
     enterUrlError:  'សូមបញ្ចូលតំណវីដេអូត្រឹមត្រូវពីវេបសាយណាមួយ។',
     verifyFirstError: 'សូមផ្ទៀងផ្ទាត់តំណជាមុនសិន មុននឹងទាញយក។',
+
+    // Short Drama Guide
+    shortDramaTitle: 'របៀបទាញយកវីដេអូរឿងភាគ TikTok Short Drama៖',
+    shortDramaStep1: 'នៅលើផ្ទាំងចាក់វីដេអូ TikTok សូមមើលប៊ូតុងនៅខាងស្ដាំ (ក្រោម Like/Comment)។',
+    shortDramaStep2: 'ចុចប៊ូតុង Share (រូបសញ្ញាព្រួញ ↗)។',
+    shortDramaStep3: 'ចុចជ្រើសរើស "Copy link" ដើម្បីចម្លងតំណវីដេអូភាគនោះផ្ទាល់។',
+    shortDramaStep4: 'យកតំណនោះមកបិទភ្ជាប់ (Paste) ទីនេះ រួចចុចផ្ទៀងផ្ទាត់តំណ!',
 
     // Nav
     about:       'អំពី',

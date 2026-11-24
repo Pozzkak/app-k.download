@@ -221,17 +221,12 @@ def normalize_tiktok_url(url: str) -> list[str]:
     candidates = []
 
     # Special handling for /shortdrama/episode/{series_id}/{ep_num}
-    # e.g. /shortdrama/episode/7709133926471701522/1
+    # Note: series_id is a drama collection ID, NOT an individual video/aweme ID.
+    # Do NOT construct fake @tiktok/video/{series_id} URLs because TikTok blocks them.
     shortdrama_m = re.search(r'/shortdrama/(?:episode|series)/(\d{15,25})(?:/(\d+))?', base_url)
     if shortdrama_m:
         series_id = shortdrama_m.group(1)
         ep_num = shortdrama_m.group(2) or "1"
-        # Try the original shortdrama URL first (yt-dlp may support it in future)
-        # Then try canonical video URL with the series ID as item ID
-        candidates.append(f"https://www.tiktok.com/@tiktok/video/{series_id}")
-        candidates.append(f"https://www.tiktok.com/embed/{series_id}")
-        candidates.append(f"https://www.tiktok.com/video/{series_id}")
-        # Also try shortdrama API path that some scrapers use
         candidates.append(f"https://www.tiktok.com/shortdrama/episode/{series_id}/{ep_num}")
     else:
         # Look for 15-25 digit numeric ID (TikTok item/episode/video ID)
@@ -1433,9 +1428,9 @@ def run_download(task_id: str, url: str, mode: str, quality: str):
 
     elif "shortdrama" in clean_url.lower() and "tiktok.com" in clean_url.lower():
         err_msg = (
-            "TikTok Short Drama episodes require a logged-in TikTok account to access. "
-            "Export your TikTok cookies from Chrome (use 'Get cookies.txt LOCALLY' extension) "
-            "and save as 'tiktok_cookies.txt' in the app folder, then try again."
+            "TikTok Short Drama episodes cannot be downloaded directly from the browser address bar URL. "
+            "💡 Easy Solution: On the TikTok video player, click the Share button (arrow icon ↗ next to Like/Comment) "
+            "→ 'Copy link', then paste that copied link here to download immediately!"
         )
 
     with task_lock:
@@ -1690,9 +1685,9 @@ def get_info(url: str) -> dict:
                 if is_tt and "shortdrama" in clean_url.lower():
                     return {
                         "error": (
-                            "TikTok Short Drama requires a logged-in account to access. "
-                            "Export your TikTok cookies from Chrome using 'Get cookies.txt LOCALLY' "
-                            "and save as 'tiktok_cookies.txt' in the app folder, then try again."
+                            "TikTok Short Drama episodes cannot be downloaded directly from the browser address bar URL. "
+                            "💡 Easy Solution: On the TikTok video player, click the Share button (arrow icon ↗ next to Like/Comment) "
+                            "→ 'Copy link', then paste that copied link here to download immediately!"
                         )
                     }
                 cookie_hint = " Try placing a 'tiktok_cookies.txt' (TikTok) or 'cookies.txt' (other sites) in the app folder." if is_tt else ""
@@ -1718,9 +1713,9 @@ def get_info(url: str) -> dict:
     if "shortdrama" in clean_url.lower() and "tiktok.com" in clean_url.lower():
         return {
             "error": (
-                "TikTok Short Drama episodes require a logged-in TikTok account to access. "
-                "Export your TikTok cookies from Chrome using 'Get cookies.txt LOCALLY' "
-                "and save as 'tiktok_cookies.txt' in the app folder, then try again."
+                "TikTok Short Drama episodes cannot be downloaded directly from the browser address bar URL. "
+                "💡 Easy Solution: On the TikTok video player, click the Share button (arrow icon ↗ next to Like/Comment) "
+                "→ 'Copy link', then paste that copied link here to download immediately!"
             )
         }
     return {"error": "Could not find or extract video from this link. Please ensure the link is public and contains video content."}
