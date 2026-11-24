@@ -363,7 +363,7 @@ def resolve_tiktok_fallback(url: str) -> dict | None:
             pass
 
     # 1. Try multiple third-party TikTok download APIs (no IP restriction)
-    def _build_tiktok_result(stream, title, cover, author, sec, is_sd):
+    def _build_tiktok_result(stream, title, cover, author, sec, is_sd, referer="https://www.tiktok.com/"):
         duration = f"{sec // 60}:{sec % 60:02d}" if sec else "?"
         return {
             "stream_url": stream,
@@ -373,11 +373,119 @@ def resolve_tiktok_fallback(url: str) -> dict | None:
             "duration": duration,
             "uploader": author or "TikTok Creator",
             "headers": {
-                "Referer": "https://www.tiktok.com/",
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+                "Referer": referer,
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
             },
             "page_url": clean_url,
+            "url": clean_url,
         }
+
+    def _extract_ssstik_stream(target_video_url: str, timeout: int = 10) -> tuple[str | None, str]:
+        """Extract direct watermark-free MP4 stream from SSSTik for a TikTok video URL."""
+        try:
+            sss_url = "https://ssstik.io/abc?url=dl"
+            post_data = urllib.parse.urlencode({"id": target_video_url, "locale": "en", "tt": "aW1hZ2Vz"}).encode()
+            req = urllib.request.Request(sss_url, data=post_data, headers={
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
+                "Accept": "*/*",
+                "Referer": "https://ssstik.io/",
+                "Origin": "https://ssstik.io",
+                "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+                "HX-Request": "true",
+            })
+            with urllib.request.urlopen(req, timeout=timeout, context=ctx) as res:
+                sss_html = res.read().decode("utf-8", errors="ignore")
+            title_m = re.search(r'<p[^>]*class=["\'][^"\']*desc[^"\']*["\'][^>]*>(.*?)</p>', sss_html, re.I | re.DOTALL)
+            title_ = re.sub(r'<[^>]+>', '', title_m.group(1)).strip() if title_m else ""
+            # Match all <a href="..."> links and prioritize watermark-free tikcdn.io video stream (exclude /p/ cover images)
+            links = re.findall(r'<a[^>]+href=["\']([^"\']+)["\'][^>]*>(.*?)</a>', sss_html, re.S | re.I)
+            stream = None
+            for href, label in links:
+                href_clean = href.replace("&amp;", "&").strip()
+                if not href_clean.startswith("http"):
+                    continue
+                if "/ssstik/p/" in href_clean:
+                    continue
+                lbl = re.sub(r'<[^>]+>', '', label).strip().lower()
+                if "without watermark" in lbl or ("tikcdn.io/ssstik/" in href_clean and "mp3" not in lbl):
+                    stream = href_clean
+                    break
+            if not stream:
+                vm = re.search(r'href=["\']?(https?://[^"\'>\s]+\.mp4[^"\'>\s]*)', sss_html)
+                if vm:
+                    stream = vm.group(1).replace("&amp;", "&")
+            return stream, title_
+        except Exception:
+            return None, ""
+
+    # 0. Dedicated TikTok Short Drama resolver via TikTok's official /api/drama/episode/item_list/ API
+    sd_meta = {}
+    if is_shortdrama:
+        sd_m = re.search(r"/shortdrama/(?:episode|series)/(\d{15,25})(?:/(\d+))?", clean_url.split("?")[0])
+        if sd_m:
+            drama_id = sd_m.group(1)
+            ep_num = int(sd_m.group(2) or 1)
+            cursor = max(0, ep_num - 1)
+            try:
+                drama_api = (
+                    f"https://www.tiktok.com/api/drama/episode/item_list/"
+                    f"?dramaID={drama_id}&cursor={cursor}&count=5&aid=1988&language=en&region=US"
+                )
+                req = urllib.request.Request(drama_api, headers={
+                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
+                    "Referer": clean_url,
+                    "Accept": "application/json, text/plain, */*",
+                    "Accept-Language": "en-US,en;q=0.9",
+                })
+                with urllib.request.urlopen(req, timeout=10, context=ctx) as res:
+                    d_json = json.loads(res.read().decode("utf-8", errors="ignore"))
+                item_list = d_json.get("itemList") or []
+                target_item = None
+                for it in item_list:
+                    dvd = (it.get("dramaInfo") or {}).get("DramaVideoData") or {}
+                    if dvd.get("EpisodeNumber") == ep_num:
+                        target_item = it
+                        break
+                if not target_item and item_list:
+                    target_item = item_list[0]
+
+                if target_item and target_item.get("id"):
+                    item_id = str(target_item["id"])
+                    author_obj = target_item.get("author") or {}
+                    unique_id = author_obj.get("uniqueId") or "tiktok"
+                    nickname = author_obj.get("nickname") or unique_id or "TikTok Creator"
+                    drama_info = target_item.get("dramaInfo") or {}
+                    dvd = drama_info.get("DramaVideoData") or {}
+                    base_title = (
+                        drama_info.get("dramaName")
+                        or dvd.get("TranslatedDescription")
+                        or target_item.get("desc")
+                        or "TikTok Short Drama"
+                    ).strip()
+                    full_title = f"{base_title} - Ep {ep_num}" if f"ep {ep_num}" not in base_title.lower() else base_title
+                    vid_obj = target_item.get("video") or {}
+                    cover = vid_obj.get("cover") or vid_obj.get("originCover") or ""
+                    sec = int(vid_obj.get("duration") or 0)
+                    real_video_url = f"https://www.tiktok.com/@{unique_id}/video/{item_id}"
+                    sd_meta = {"title": full_title, "cover": cover, "author": nickname, "sec": sec}
+
+                    # Extract direct watermark-free MP4 stream for the resolved episode video ID
+                    stream, sss_title = _extract_ssstik_stream(real_video_url, timeout=12)
+                    if stream:
+                        return _build_tiktok_result(
+                            stream,
+                            full_title or sss_title,
+                            cover,
+                            nickname,
+                            sec,
+                            True,
+                            referer="https://ssstik.io/",
+                        )
+                    # If SSSTik didn't return a stream, add the real video URL to candidates for remaining fallbacks
+                    if real_video_url not in candidates:
+                        candidates.insert(0, real_video_url)
+            except Exception:
+                pass
 
     # Try at most 2 candidates to ensure instant response times
     all_try_urls = [clean_url] + [c for c in candidates if c != clean_url][:1]
@@ -429,30 +537,17 @@ def resolve_tiktok_fallback(url: str) -> dict | None:
             pass
 
         # ── API 3: SSSTik ─────────────────────────────────────────────────
-        try:
-            sss_url = "https://ssstik.io/abc"
-            post_data = urllib.parse.urlencode({"id": try_url, "locale": "en", "tt": "aW1hZ2Vz"}).encode()
-            req = urllib.request.Request(sss_url, data=post_data, headers={
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-                "Accept": "*/*",
-                "Referer": "https://ssstik.io/",
-                "Origin": "https://ssstik.io",
-                "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
-                "HX-Request": "true",
-            })
-            with urllib.request.urlopen(req, timeout=3, context=ctx) as res:
-                sss_html = res.read().decode("utf-8", errors="ignore")
-            # Parse video link from returned HTML fragment
-            vm = re.search(r'href=["\']?(https?://[^"\'>\s]+\.mp4[^"\'>\s]*)', sss_html)
-            if not vm:
-                vm = re.search(r'<a[^>]+download[^>]+href=["\']?(https?://[^"\'>\s]+)', sss_html)
-            if vm:
-                stream = vm.group(1).replace("&amp;", "&")
-                title_m = re.search(r'<p[^>]*class=["\'][^"\']*desc[^"\']*["\'][^>]*>(.*?)</p>', sss_html, re.I | re.DOTALL)
-                title_ = re.sub(r'<[^>]+>', '', title_m.group(1)).strip() if title_m else ""
-                return _build_tiktok_result(stream, title_, "", "", 0, is_shortdrama)
-        except Exception:
-            pass
+        stream, title_ = _extract_ssstik_stream(try_url, timeout=8)
+        if stream:
+            return _build_tiktok_result(
+                stream,
+                sd_meta.get("title") or title_,
+                sd_meta.get("cover") or "",
+                sd_meta.get("author") or "",
+                sd_meta.get("sec") or 0,
+                is_shortdrama,
+                referer="https://ssstik.io/",
+            )
 
         # ── API 4: Musicaldown ────────────────────────────────────────────
         try:
