@@ -389,11 +389,14 @@ def resolve_tiktok_fallback(url: str) -> dict | None:
                     author = oe["author_name"].strip()
 
         duration = dur_str if (dur_str and dur_str != "?") else (f"{sec // 60}:{sec % 60:02d}" if sec else "?")
+        thumb_out = cover or ""
+        if thumb_out and ("tikcdn.io/ssstik/" in thumb_out or "tiktokcdn" in thumb_out):
+            thumb_out = f"/api/thumb?url={urllib.parse.quote(thumb_out, safe='')}"
         return {
             "stream_url": stream,
             "can_preview": bool(stream),
             "title": (title or "TikTok Video")[:120],
-            "thumbnail": cover or "",
+            "thumbnail": thumb_out,
             "platform": "TikTok Short Drama" if is_sd else "TikTok",
             "duration": duration,
             "uploader": author or "TikTok Creator",
@@ -426,9 +429,10 @@ def resolve_tiktok_fallback(url: str) -> dict | None:
             h2_m = re.search(r'<h2[^>]*>(.*?)</h2>', sss_html, re.I | re.DOTALL)
             author_ = html_lib.unescape(re.sub(r'<[^>]+>', '', h2_m.group(1)).strip()) if h2_m else ""
 
-            # Title / caption from <p class="maintext"> or <p class="...desc...">
+            # Title / caption from <p class="ssr-caption">, <p class="maintext">, or <p class="...desc...">
             title_ = ""
             for tp in [
+                r'<p[^>]*class=["\'][^"\']*ssr-caption[^"\']*["\'][^>]*>(.*?)</p>',
                 r'<p[^>]*class=["\'][^"\']*maintext[^"\']*["\'][^>]*>(.*?)</p>',
                 r'<p[^>]*class=["\'][^"\']*desc[^"\']*["\'][^>]*>(.*?)</p>',
             ]:
@@ -2015,6 +2019,102 @@ def _parse_subtitle_payload(raw_text: str, ext: str = "") -> list[dict]:
     return segments
 
 
+_WHISPER_MODEL_CACHE = {}
+_WHISPER_LOCK = threading.Lock()
+
+
+def _transcribe_stream_with_whisper(stream_url: str, headers: dict = None, lang_pref: str = "") -> dict | None:
+    """Download audio from stream_url and transcribe spoken dialogue into timestamped segments using OpenAI Whisper."""
+    if not stream_url:
+        return None
+    try:
+        import whisper
+        import torch
+        import numpy as np
+    except ImportError:
+        return None
+
+    ctx = ssl._create_unverified_context()
+    req_headers = dict(headers or {})
+    if "User-Agent" not in req_headers:
+        req_headers["User-Agent"] = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
+
+    try:
+        # 1. Stream first 75s of audio directly via FFmpeg (fast, avoids downloading huge HD video files & stays well under Nginx 60s timeout)
+        ffmpeg_bin = FFMPEG_PATH or "ffmpeg"
+        header_lines = "".join(f"{k}: {v}\r\n" for k, v in req_headers.items())
+        cmd = [
+            ffmpeg_bin, "-nostdin", "-threads", "0",
+            "-headers", header_lines,
+            "-i", stream_url,
+            "-t", "75",
+            "-vn", "-f", "s16le", "-ac", "1", "-acodec", "pcm_s16le", "-ar", "16000",
+            "pipe:1",
+        ]
+        proc = subprocess.run(cmd, capture_output=True, timeout=35)
+        if not proc.stdout or len(proc.stdout) < 16000:
+            return None
+
+        audio_np = np.frombuffer(proc.stdout, np.int16).flatten().astype(np.float32) / 32768.0
+        if len(audio_np) < 8000:
+            return None
+
+        # 3. Load cached Whisper 'tiny' model for fast CPU inference
+        with _WHISPER_LOCK:
+            torch.set_num_threads(os.cpu_count() or 4)
+            model_name = "tiny"
+            if model_name not in _WHISPER_MODEL_CACHE:
+                _WHISPER_MODEL_CACHE[model_name] = whisper.load_model(model_name)
+            model = _WHISPER_MODEL_CACHE[model_name]
+
+            transcribe_kwargs = {
+                "fp16": False,
+                "beam_size": 1,
+                "best_of": 1,
+                "condition_on_previous_text": False,
+            }
+            if lang_pref == "en-translate":
+                transcribe_kwargs["task"] = "translate"
+            elif lang_pref and lang_pref not in ("auto", "caption", "whisper"):
+                transcribe_kwargs["language"] = lang_pref.split("-")[0]
+
+            res = model.transcribe(audio_np, **transcribe_kwargs)
+
+        raw_segs = res.get("segments") or []
+        segments = []
+        for s in raw_segs:
+            txt = (s.get("text") or "").strip()
+            if not txt:
+                continue
+            start_s = float(s.get("start", 0.0))
+            end_s = float(s.get("end", start_s + 3.0))
+            segments.append({
+                "start": round(start_s, 2),
+                "duration": round(max(0.5, end_s - start_s), 2),
+                "timestamp": _fmt_ts(start_s),
+                "text": txt,
+            })
+
+        if not segments:
+            return None
+
+        detected_lang = res.get("language") or "auto"
+        active_code = "en-translate" if lang_pref == "en-translate" else detected_lang
+        avail_langs = [
+            {"code": detected_lang, "name": f"AI Speech ({detected_lang.upper()})", "auto": True},
+            {"code": "en-translate", "name": "AI Translate → English", "auto": True},
+        ]
+        return {
+            "language": active_code,
+            "available_languages": avail_langs,
+            "segments": segments,
+            "full_text": "\n".join(s["text"] for s in segments),
+        }
+    except Exception as e:
+        print(f"⚠️ [Whisper] Audio transcription error: {e}")
+        return None
+
+
 def get_transcript(url: str, lang_pref: str = "") -> dict:
     """Extract timestamped transcript/subtitles or caption text for any video link."""
     raw_clean = extract_clean_url(url)
@@ -2122,8 +2222,11 @@ def get_transcript(url: str, lang_pref: str = "") -> dict:
             except Exception:
                 pass
 
-    # 2. Extract subtitles & automatic captions via yt-dlp
+    # 2. Extract subtitles & automatic captions via yt-dlp (skip on TikTok without cookies to avoid 15s SlardarWAF delay)
+    is_tiktok_no_cookie = ("tiktok.com" in target_extract_url.lower() and not os.path.exists(TIKTOK_COOKIES_FILE))
     try:
+        if is_tiktok_no_cookie:
+            raise RuntimeError("Skip yt-dlp WAF on TikTok without cookies")
         import yt_dlp
         opts = dict(YTDLP_COMMON_OPTS)
         opts.update({
@@ -2248,43 +2351,70 @@ def get_transcript(url: str, lang_pref: str = "") -> dict:
     except Exception:
         pass
 
-    # 3. Fallback for TikTok / Short Drama caption & synopsis when yt-dlp WAF blocks direct video page
+    # 3. AI Speech-to-Text (Whisper) for videos without separate closed-caption files (TikTok, Short Drama, Reels, etc.)
+    info_fallback = get_info(clean_url)
+    cached_entry = None
+    with resolved_cache_lock:
+        for k in (clean_url, raw_clean, url):
+            if k in resolved_cache and resolved_cache[k].get("stream_url"):
+                cached_entry = resolved_cache[k]
+                break
+
+    if cached_entry and cached_entry.get("stream_url") and lang_pref != "caption":
+        w_res = _transcribe_stream_with_whisper(
+            cached_entry["stream_url"],
+            cached_entry.get("headers"),
+            lang_pref=lang_pref,
+        )
+        if w_res and w_res.get("segments"):
+            avail = list(w_res["available_languages"])
+            if sd_fallback_notes or info_fallback.get("title"):
+                avail.append({"code": "caption", "name": "Video Caption / Synopsis", "auto": False})
+            return {
+                "title": sd_title or info_fallback.get("title") or "Video Transcript",
+                "uploader": sd_author or info_fallback.get("uploader") or "Creator",
+                "platform": info_fallback.get("platform") or ("TikTok Short Drama" if sd_title else "TikTok"),
+                "duration": info_fallback.get("duration") or sd_duration or "?",
+                "thumbnail": info_fallback.get("thumbnail") or sd_cover or "",
+                "language": w_res["language"],
+                "available_languages": avail,
+                "segments": w_res["segments"],
+                "full_text": w_res["full_text"],
+                "url": clean_url,
+            }
+
+    # 4. Fallback for TikTok / Short Drama caption & synopsis
     if sd_fallback_notes:
-        if not sd_cover:
-            info_fallback = get_info(clean_url)
-            sd_cover = info_fallback.get("thumbnail", "")
         return {
-            "title": sd_title or "TikTok Short Drama",
-            "uploader": sd_author or "TikTok Creator",
+            "title": sd_title or info_fallback.get("title") or "TikTok Short Drama",
+            "uploader": sd_author or info_fallback.get("uploader") or "TikTok Creator",
             "platform": "TikTok Short Drama",
-            "duration": sd_duration,
-            "thumbnail": sd_cover,
+            "duration": info_fallback.get("duration") or sd_duration,
+            "thumbnail": info_fallback.get("thumbnail") or sd_cover,
             "language": "caption",
             "available_languages": [{"code": "caption", "name": "Drama Synopsis & Caption", "auto": False}],
             "segments": sd_fallback_notes,
             "full_text": "\n\n".join(s["text"] for s in sd_fallback_notes),
             "url": clean_url,
-            "note": "This drama episode has hardcoded (burned-in) subtitles; showing drama title, caption & synopsis.",
+            "note": "Showing drama title, caption & synopsis.",
         }
 
-    # 4. General TikTok oEmbed / SSSTik caption fallback
-    if "tiktok.com" in clean_url.lower():
-        info_fallback = get_info(clean_url)
-        if not info_fallback.get("error") and info_fallback.get("title"):
-            t_text = info_fallback["title"]
-            return {
-                "title": t_text,
-                "uploader": info_fallback.get("uploader", "TikTok Creator"),
-                "platform": info_fallback.get("platform", "TikTok"),
-                "duration": info_fallback.get("duration", "?"),
-                "thumbnail": info_fallback.get("thumbnail", ""),
-                "language": "caption",
-                "available_languages": [{"code": "caption", "name": "Video Caption", "auto": False}],
-                "segments": [{"start": 0.0, "duration": 5.0, "timestamp": "00:00", "text": t_text}],
-                "full_text": t_text,
-                "url": clean_url,
-                "note": "No separate closed-caption file on this TikTok clip; showing video caption text.",
-            }
+    # 5. General TikTok oEmbed / SSSTik caption fallback
+    if not info_fallback.get("error") and info_fallback.get("title"):
+        t_text = info_fallback["title"]
+        return {
+            "title": t_text,
+            "uploader": info_fallback.get("uploader", "Creator"),
+            "platform": info_fallback.get("platform", "TikTok"),
+            "duration": info_fallback.get("duration", "?"),
+            "thumbnail": info_fallback.get("thumbnail", ""),
+            "language": "caption",
+            "available_languages": [{"code": "caption", "name": "Video Caption", "auto": False}],
+            "segments": [{"start": 0.0, "duration": 5.0, "timestamp": "00:00", "text": t_text}],
+            "full_text": t_text,
+            "url": clean_url,
+            "note": "No separate closed-caption file on this clip; showing video caption text.",
+        }
 
     return {"error": "No transcript or closed captions (CC) found for this video link."}
 
@@ -2350,6 +2480,28 @@ def api_status(task_id):
     if result.get("progress"):
         result["progress"] = re.sub(r"\x1b\[[0-9;]*m", "", result["progress"]).strip()
     return jsonify(result)
+
+
+@app.route("/api/thumb")
+def api_thumb():
+    """Proxy thumbnail image with upstream Referer header so tikcdn/tiktokcdn cover images load in browsers."""
+    img_url = (request.args.get("url") or "").strip()
+    if not img_url or not (img_url.startswith("http://") or img_url.startswith("https://")):
+        return "", 400
+    referer = "https://ssstik.io/" if "tikcdn.io" in img_url else "https://www.tiktok.com/"
+    ctx = ssl._create_unverified_context()
+    try:
+        req = urllib.request.Request(img_url, headers={
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
+            "Referer": referer,
+            "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+        })
+        with urllib.request.urlopen(req, timeout=10, context=ctx) as r:
+            data = r.read()
+            ct = r.headers.get("Content-Type", "image/jpeg")
+        return Response(data, status=200, content_type=ct, headers={"Cache-Control": "public, max-age=3600"})
+    except Exception:
+        return "", 502
 
 
 @app.route("/api/preview")

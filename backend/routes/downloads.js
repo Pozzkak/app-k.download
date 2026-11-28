@@ -117,6 +117,23 @@ router.get('/file/:id', async (req, res) => {
   }
 });
 
+// GET /api/thumb — proxy thumbnail image with required upstream Referer headers
+router.get('/thumb', async (req, res) => {
+  const { url } = req.query;
+  if (!url) return res.status(400).end();
+  try {
+    const r = await fetch(`${FLASK}/api/thumb?url=${encodeURIComponent(url)}`);
+    res.status(r.status);
+    ['content-type', 'content-length', 'cache-control'].forEach((h) => {
+      const val = r.headers.get(h);
+      if (val) res.setHeader(h, val);
+    });
+    r.body.pipe(res);
+  } catch (err) {
+    res.status(502).end();
+  }
+});
+
 // GET /api/preview — stream resolved video preview to client browser
 router.get('/preview', async (req, res) => {
   const { url } = req.query;
