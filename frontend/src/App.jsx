@@ -93,6 +93,8 @@ export default function App() {
   const [dlStatus, setDlStatus] = useState(null); // {type, msg, progress, filename, fileUrl}
   const [downloading, setDownloading] = useState(false);
   const [history, setHistory] = useState([]);
+  const [showPlayer, setShowPlayer] = useState(false);
+  const [thumbError, setThumbError] = useState(false);
   const historyPollRef = useRef(null);
 
   const detectedPlatform = detectPlatform(url);
@@ -141,6 +143,8 @@ export default function App() {
     setVerifying(true);
     setPreview(null);
     setDlStatus(null);
+    setShowPlayer(false);
+    setThumbError(false);
     try {
       const info = await fetchInfo(url.trim());
       if (info.error) {
@@ -384,41 +388,96 @@ export default function App() {
 
           {/* Preview Component */}
           {preview && (
-            <div className="flex flex-col xs:flex-row items-start xs:items-center gap-3.5 sm:gap-4 bg-white/[0.03] border border-white/10 rounded-xl p-3.5 sm:p-4 mt-3 mb-5 sm:mb-6 animate-slide-up shadow-inner">
-              {preview.thumbnail ? (
-                <div className="relative flex-shrink-0 w-full xs:w-28 h-36 xs:h-18 rounded-lg overflow-hidden border border-white/10 shadow">
-                  <img src={preview.thumbnail} alt="" className="w-full h-full object-cover" />
-                  {preview.duration && preview.duration !== '?' && (
-                    <span className="absolute bottom-1 right-1 px-1.5 py-0.5 rounded bg-black/85 text-[10px] font-bold text-white/90">
-                      {preview.duration}
-                    </span>
-                  )}
+            <div className="bg-white/[0.03] border border-white/10 rounded-xl p-3.5 sm:p-4 mt-3 mb-5 sm:mb-6 animate-slide-up shadow-inner space-y-3">
+              <div className="flex flex-col xs:flex-row items-start xs:items-center gap-3.5 sm:gap-4">
+                {preview.thumbnail && !thumbError ? (
+                  <div
+                    onClick={() => (preview.can_preview || preview.stream_url) && setShowPlayer(p => !p)}
+                    className={`relative flex-shrink-0 w-full xs:w-32 h-40 xs:h-20 rounded-lg overflow-hidden border border-white/10 shadow group ${
+                      (preview.can_preview || preview.stream_url) ? 'cursor-pointer' : ''
+                    }`}
+                  >
+                    <img
+                      src={preview.thumbnail}
+                      alt={preview.title || ''}
+                      referrerPolicy="no-referrer"
+                      onError={() => setThumbError(true)}
+                      className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
+                    />
+                    {(preview.can_preview || preview.stream_url) && (
+                      <div className="absolute inset-0 bg-black/35 group-hover:bg-black/50 flex items-center justify-center transition-colors">
+                        <div className="w-9 h-9 rounded-full bg-pink-500/90 flex items-center justify-center shadow-lg">
+                          <Play className="w-4 h-4 text-white fill-white ml-0.5" />
+                        </div>
+                      </div>
+                    )}
+                    {preview.duration && preview.duration !== '?' && (
+                      <span className="absolute bottom-1 right-1 px-1.5 py-0.5 rounded bg-black/85 text-[10px] font-bold text-white/90">
+                        {preview.duration}
+                      </span>
+                    )}
+                  </div>
+                ) : (
+                  <div
+                    onClick={() => (preview.can_preview || preview.stream_url) && setShowPlayer(p => !p)}
+                    className={`relative flex-shrink-0 w-full xs:w-24 h-24 xs:h-20 rounded-lg bg-gradient-to-br from-pink-500/20 to-purple-600/20 border border-white/10 flex items-center justify-center shadow ${
+                      (preview.can_preview || preview.stream_url) ? 'cursor-pointer hover:border-pink-500/40' : ''
+                    }`}
+                  >
+                    {(preview.can_preview || preview.stream_url) ? (
+                      <Play className="w-7 h-7 text-pink-400 fill-pink-400/30" />
+                    ) : (
+                      <Film className="w-7 h-7 text-pink-400" />
+                    )}
+                    {preview.duration && preview.duration !== '?' && (
+                      <span className="absolute bottom-1 right-1 px-1.5 py-0.5 rounded bg-black/85 text-[10px] font-bold text-white/90">
+                        {preview.duration}
+                      </span>
+                    )}
+                  </div>
+                )}
+                <div className="min-w-0 flex-1 w-full">
+                  <div className="flex items-center justify-between gap-2 mb-1 flex-wrap">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-pink-500/10 border border-pink-500/20 text-pink-400 text-[10px] font-extrabold uppercase tracking-wide">
+                        {preview.platform || 'Online Video'}
+                      </span>
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-[10px] font-bold">
+                        <CheckCircle className="w-2.5 h-2.5" /> Verified
+                      </span>
+                    </div>
+                    {(preview.can_preview || preview.stream_url) && (
+                      <button
+                        type="button"
+                        onClick={() => setShowPlayer(p => !p)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-pink-500/15 hover:bg-pink-500/25 border border-pink-500/30 text-pink-300 text-[11px] font-bold cursor-pointer transition-all"
+                      >
+                        <Play className="w-3 h-3 fill-current" />
+                        {showPlayer ? 'Hide Preview' : 'Watch Preview'}
+                      </button>
+                    )}
+                  </div>
+                  <p className="font-bold text-white text-xs sm:text-sm line-clamp-2 leading-snug">{preview.title}</p>
+                  <p className="text-[11px] sm:text-xs text-white/40 mt-1 font-medium truncate">
+                    {[preview.uploader, preview.platform || 'Web'].filter(Boolean).join(' • ')}
+                    {preview.duration && preview.duration !== '?' ? ` • ${preview.duration}` : ''}
+                  </p>
                 </div>
-              ) : (
-                <div className="relative flex-shrink-0 w-full xs:w-20 h-20 xs:h-18 rounded-lg bg-gradient-to-br from-pink-500/20 to-purple-600/20 border border-white/10 flex items-center justify-center shadow">
-                  <Film className="w-7 h-7 text-pink-400" />
-                  {preview.duration && preview.duration !== '?' && (
-                    <span className="absolute bottom-1 right-1 px-1.5 py-0.5 rounded bg-black/85 text-[10px] font-bold text-white/90">
-                      {preview.duration}
-                    </span>
-                  )}
+              </div>
+
+              {/* Inline Video Preview Player */}
+              {showPlayer && (preview.can_preview || preview.stream_url) && (
+                <div className="w-full rounded-xl overflow-hidden border border-white/10 bg-black shadow-lg">
+                  <video
+                    src={`/api/preview?url=${encodeURIComponent(preview.url || url.trim())}`}
+                    poster={preview.thumbnail && !thumbError ? preview.thumbnail : undefined}
+                    controls
+                    autoPlay
+                    playsInline
+                    className="w-full max-h-80 object-contain bg-black"
+                  />
                 </div>
               )}
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-2 mb-1 flex-wrap">
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-pink-500/10 border border-pink-500/20 text-pink-400 text-[10px] font-extrabold uppercase tracking-wide">
-                    {preview.platform || 'Online Video'}
-                  </span>
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-[10px] font-bold">
-                    <CheckCircle className="w-2.5 h-2.5" /> Verified
-                  </span>
-                </div>
-                <p className="font-bold text-white text-xs sm:text-sm line-clamp-2 leading-snug">{preview.title}</p>
-                <p className="text-[11px] sm:text-xs text-white/40 mt-1 font-medium truncate">
-                  {[preview.uploader, preview.platform || 'Web'].filter(Boolean).join(' • ')}
-                  {preview.duration && preview.duration !== '?' ? ` • ${preview.duration}` : ''}
-                </p>
-              </div>
             </div>
           )}
 

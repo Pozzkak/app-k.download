@@ -103,4 +103,23 @@ router.get('/file/:id', async (req, res) => {
   }
 });
 
+// GET /api/preview — stream resolved video preview to client browser
+router.get('/preview', async (req, res) => {
+  const { url } = req.query;
+  if (!url) return res.status(400).json({ error: 'url is required' });
+  try {
+    const fwdHeaders = {};
+    if (req.headers.range) fwdHeaders['Range'] = req.headers.range;
+    const r = await fetch(`${FLASK}/api/preview?url=${encodeURIComponent(url)}`, { headers: fwdHeaders });
+    res.status(r.status);
+    ['content-type', 'content-length', 'content-range', 'accept-ranges'].forEach((h) => {
+      const val = r.headers.get(h);
+      if (val) res.setHeader(h, val);
+    });
+    r.body.pipe(res);
+  } catch (err) {
+    res.status(502).json({ error: 'Preview unavailable: ' + err.message });
+  }
+});
+
 module.exports = router;

@@ -12,7 +12,7 @@ import threading
 import subprocess
 import json
 from pathlib import Path
-from flask import Flask, request, jsonify, send_file, after_this_request
+from flask import Flask, request, jsonify, send_file, after_this_request, Response
 from flask_cors import CORS
 
 # Force UTF-8 output for Windows console support
@@ -363,10 +363,35 @@ def resolve_tiktok_fallback(url: str) -> dict | None:
             pass
 
     # 1. Try multiple third-party TikTok download APIs (no IP restriction)
-    def _build_tiktok_result(stream, title, cover, author, sec, is_sd, referer="https://www.tiktok.com/"):
-        duration = f"{sec // 60}:{sec % 60:02d}" if sec else "?"
+    def _fetch_tiktok_oembed(target_url: str) -> dict:
+        """Fast (~200ms) official TikTok oEmbed lookup for title, author, and cover thumbnail."""
+        try:
+            enc_oe = urllib.parse.quote(target_url, safe="")
+            req = urllib.request.Request(
+                f"https://www.tiktok.com/oembed?url={enc_oe}",
+                headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"},
+            )
+            with urllib.request.urlopen(req, timeout=2.5, context=ctx) as r:
+                return json.loads(r.read().decode("utf-8", errors="ignore"))
+        except Exception:
+            return {}
+
+    def _build_tiktok_result(stream, title, cover, author, sec, is_sd, referer="https://www.tiktok.com/", oembed_url=None, dur_str=None):
+        # Enrich missing title / cover / author from TikTok oEmbed if needed
+        if (not title or title == "TikTok Video" or not cover or not author or author == "TikTok Creator"):
+            oe = _fetch_tiktok_oembed(oembed_url or clean_url)
+            if oe:
+                if (not title or title == "TikTok Video") and oe.get("title"):
+                    title = oe["title"].strip()
+                if not cover and oe.get("thumbnail_url"):
+                    cover = oe["thumbnail_url"]
+                if (not author or author == "TikTok Creator") and oe.get("author_name"):
+                    author = oe["author_name"].strip()
+
+        duration = dur_str if (dur_str and dur_str != "?") else (f"{sec // 60}:{sec % 60:02d}" if sec else "?")
         return {
             "stream_url": stream,
+            "can_preview": bool(stream),
             "title": (title or "TikTok Video")[:120],
             "thumbnail": cover or "",
             "platform": "TikTok Short Drama" if is_sd else "TikTok",
@@ -380,8 +405,9 @@ def resolve_tiktok_fallback(url: str) -> dict | None:
             "url": clean_url,
         }
 
-    def _extract_ssstik_stream(target_video_url: str, timeout: int = 10) -> tuple[str | None, str]:
-        """Extract direct watermark-free MP4 stream from SSSTik for a TikTok video URL."""
+    def _extract_ssstik_stream(target_video_url: str, timeout: int = 10) -> dict:
+        """Extract direct watermark-free MP4 stream + title, author, cover, duration from SSSTik."""
+        empty = {"stream": None, "title": "", "author": "", "cover": "", "duration": ""}
         try:
             sss_url = "https://ssstik.io/abc?url=dl"
             post_data = urllib.parse.urlencode({"id": target_video_url, "locale": "en", "tt": "aW1hZ2Vz"}).encode()
@@ -395,8 +421,34 @@ def resolve_tiktok_fallback(url: str) -> dict | None:
             })
             with urllib.request.urlopen(req, timeout=timeout, context=ctx) as res:
                 sss_html = res.read().decode("utf-8", errors="ignore")
-            title_m = re.search(r'<p[^>]*class=["\'][^"\']*desc[^"\']*["\'][^>]*>(.*?)</p>', sss_html, re.I | re.DOTALL)
-            title_ = re.sub(r'<[^>]+>', '', title_m.group(1)).strip() if title_m else ""
+
+            # Author from <h2>
+            h2_m = re.search(r'<h2[^>]*>(.*?)</h2>', sss_html, re.I | re.DOTALL)
+            author_ = html_lib.unescape(re.sub(r'<[^>]+>', '', h2_m.group(1)).strip()) if h2_m else ""
+
+            # Title / caption from <p class="maintext"> or <p class="...desc...">
+            title_ = ""
+            for tp in [
+                r'<p[^>]*class=["\'][^"\']*maintext[^"\']*["\'][^>]*>(.*?)</p>',
+                r'<p[^>]*class=["\'][^"\']*desc[^"\']*["\'][^>]*>(.*?)</p>',
+            ]:
+                tm = re.search(tp, sss_html, re.I | re.DOTALL)
+                if tm:
+                    cand_t = html_lib.unescape(re.sub(r'<[^>]+>', '', tm.group(1)).strip())
+                    if cand_t:
+                        title_ = cand_t
+                        break
+
+            # Cover thumbnail from background-image: url(https://tikcdn.io/ssstik/p/...)
+            cover_ = ""
+            bg_m = re.search(r'background-image:\s*url\(["\']?(https?://[^)"\'\s]+)["\']?\)', sss_html, re.I)
+            if bg_m:
+                cover_ = bg_m.group(1).replace("&amp;", "&").strip()
+
+            # Duration (e.g. 01:53)
+            dur_m = re.search(r'\b(\d{1,2}:\d{2})\b', sss_html)
+            dur_ = dur_m.group(1) if dur_m else ""
+
             # Match all <a href="..."> links and prioritize watermark-free tikcdn.io video stream (exclude /p/ cover images)
             links = re.findall(r'<a[^>]+href=["\']([^"\']+)["\'][^>]*>(.*?)</a>', sss_html, re.S | re.I)
             stream = None
@@ -414,9 +466,9 @@ def resolve_tiktok_fallback(url: str) -> dict | None:
                 vm = re.search(r'href=["\']?(https?://[^"\'>\s]+\.mp4[^"\'>\s]*)', sss_html)
                 if vm:
                     stream = vm.group(1).replace("&amp;", "&")
-            return stream, title_
+            return {"stream": stream, "title": title_, "author": author_, "cover": cover_, "duration": dur_}
         except Exception:
-            return None, ""
+            return empty
 
     # 0. Dedicated TikTok Short Drama resolver via TikTok's official /api/drama/episode/item_list/ API
     sd_meta = {}
@@ -467,19 +519,21 @@ def resolve_tiktok_fallback(url: str) -> dict | None:
                     cover = vid_obj.get("cover") or vid_obj.get("originCover") or ""
                     sec = int(vid_obj.get("duration") or 0)
                     real_video_url = f"https://www.tiktok.com/@{unique_id}/video/{item_id}"
-                    sd_meta = {"title": full_title, "cover": cover, "author": nickname, "sec": sec}
+                    sd_meta = {"title": full_title, "cover": cover, "author": nickname, "sec": sec, "real_url": real_video_url}
 
-                    # Extract direct watermark-free MP4 stream for the resolved episode video ID
-                    stream, sss_title = _extract_ssstik_stream(real_video_url, timeout=12)
-                    if stream:
+                    # Extract direct watermark-free MP4 stream + cover thumbnail for the resolved episode video ID
+                    sss_res = _extract_ssstik_stream(real_video_url, timeout=12)
+                    if sss_res.get("stream"):
                         return _build_tiktok_result(
-                            stream,
-                            full_title or sss_title,
-                            cover,
-                            nickname,
+                            sss_res["stream"],
+                            full_title or sss_res.get("title", ""),
+                            cover or sss_res.get("cover", ""),
+                            nickname or sss_res.get("author", ""),
                             sec,
                             True,
                             referer="https://ssstik.io/",
+                            oembed_url=real_video_url,
+                            dur_str=sss_res.get("duration", ""),
                         )
                     # If SSSTik didn't return a stream, add the real video URL to candidates for remaining fallbacks
                     if real_video_url not in candidates:
@@ -537,16 +591,18 @@ def resolve_tiktok_fallback(url: str) -> dict | None:
             pass
 
         # ── API 3: SSSTik ─────────────────────────────────────────────────
-        stream, title_ = _extract_ssstik_stream(try_url, timeout=8)
-        if stream:
+        sss_res = _extract_ssstik_stream(try_url, timeout=8)
+        if sss_res.get("stream"):
             return _build_tiktok_result(
-                stream,
-                sd_meta.get("title") or title_,
-                sd_meta.get("cover") or "",
-                sd_meta.get("author") or "",
+                sss_res["stream"],
+                sd_meta.get("title") or sss_res.get("title", ""),
+                sd_meta.get("cover") or sss_res.get("cover", ""),
+                sd_meta.get("author") or sss_res.get("author", ""),
                 sd_meta.get("sec") or 0,
                 is_shortdrama,
                 referer="https://ssstik.io/",
+                oembed_url=sd_meta.get("real_url") or try_url,
+                dur_str=sss_res.get("duration", ""),
             )
 
         # ── API 4: Musicaldown ────────────────────────────────────────────
@@ -1632,6 +1688,7 @@ def get_info(url: str) -> dict:
                     "uploader": cached.get("uploader", ""),
                     "platform": cached.get("platform", "Web Video"),
                     "url": clean_url,
+                    "can_preview": bool(cached.get("stream_url")),
                 }
 
     # 2. Check direct media files (instant detection, 0ms)
@@ -1878,6 +1935,61 @@ def api_status(task_id):
     if result.get("progress"):
         result["progress"] = re.sub(r"\x1b\[[0-9;]*m", "", result["progress"]).strip()
     return jsonify(result)
+
+
+@app.route("/api/preview")
+def api_preview():
+    """Stream a resolved video preview directly to the browser <video> player with Range support."""
+    page_url = (request.args.get("url") or "").strip()
+    if not page_url:
+        return jsonify({"error": "url is required"}), 400
+    clean = extract_clean_url(page_url)
+    cached = None
+    with resolved_cache_lock:
+        for k in (page_url, clean):
+            if k in resolved_cache and resolved_cache[k].get("stream_url"):
+                cached = resolved_cache[k]
+                break
+    if not cached or not cached.get("stream_url"):
+        return jsonify({"error": "Preview stream not cached"}), 404
+
+    stream_url = cached["stream_url"]
+    req_headers = dict(cached.get("headers") or {})
+    if "User-Agent" not in req_headers:
+        req_headers["User-Agent"] = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
+    if request.headers.get("Range"):
+        req_headers["Range"] = request.headers["Range"]
+
+    ctx = ssl._create_unverified_context()
+    try:
+        req = urllib.request.Request(stream_url, headers=req_headers)
+        upstream = urllib.request.urlopen(req, timeout=15, context=ctx)
+        status = upstream.status
+        ct = upstream.headers.get("Content-Type", "video/mp4")
+        if "octet-stream" in ct.lower():
+            ct = "video/mp4"
+        resp_headers = {"Accept-Ranges": "bytes"}
+        if upstream.headers.get("Content-Length"):
+            resp_headers["Content-Length"] = upstream.headers["Content-Length"]
+        if upstream.headers.get("Content-Range"):
+            resp_headers["Content-Range"] = upstream.headers["Content-Range"]
+
+        def generate():
+            try:
+                while True:
+                    chunk = upstream.read(65536)
+                    if not chunk:
+                        break
+                    yield chunk
+            finally:
+                try:
+                    upstream.close()
+                except Exception:
+                    pass
+
+        return Response(generate(), status=status, content_type=ct, headers=resp_headers)
+    except Exception as e:
+        return jsonify({"error": f"Preview failed: {str(e)}"}), 502
 
 
 @app.route("/api/file/<task_id>")
