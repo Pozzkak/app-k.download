@@ -1886,6 +1886,421 @@ def favicon():
     return "", 204
 
 
+def _fmt_ts(seconds: float) -> str:
+    sec = max(0, int(seconds))
+    h, rem = divmod(sec, 3600)
+    m, s = divmod(rem, 60)
+    return f"{h}:{m:02d}:{s:02d}" if h else f"{m:02d}:{s:02d}"
+
+
+def _parse_ts_str(ts_str: str) -> float:
+    parts = ts_str.strip().replace(",", ".").split(":")
+    try:
+        if len(parts) == 3:
+            return int(parts[0]) * 3600 + int(parts[1]) * 60 + float(parts[2])
+        elif len(parts) == 2:
+            return int(parts[0]) * 60 + float(parts[1])
+        return float(parts[0])
+    except Exception:
+        return 0.0
+
+
+def _parse_subtitle_payload(raw_text: str, ext: str = "") -> list[dict]:
+    """Parse json3, vtt, srt, or xml/srv3 subtitle content into [{start, duration, timestamp, text}]."""
+    segments = []
+    if not raw_text or not raw_text.strip():
+        return segments
+
+    stripped = raw_text.strip()
+
+    # 1. JSON3 format (YouTube)
+    if ext == "json3" or (stripped.startswith("{") and '"events"' in stripped):
+        try:
+            data = json.loads(stripped)
+            for ev in data.get("events", []):
+                segs = ev.get("segs")
+                if not segs:
+                    continue
+                txt = "".join(s.get("utf8", "") for s in segs).replace("\n", " ").strip()
+                txt = re.sub(r"\s+", " ", txt)
+                if not txt:
+                    continue
+                start_sec = float(ev.get("tStartMs", 0)) / 1000.0
+                dur_sec = float(ev.get("dDurationMs", 3000)) / 1000.0
+                if segments and segments[-1]["text"] == txt:
+                    continue
+                segments.append({
+                    "start": round(start_sec, 2),
+                    "duration": round(dur_sec, 2),
+                    "timestamp": _fmt_ts(start_sec),
+                    "text": txt,
+                })
+            if segments:
+                return segments
+        except Exception:
+            pass
+
+    # 2. WebVTT / SRT format
+    if "-->" in stripped:
+        lines = stripped.splitlines()
+        i = 0
+        n = len(lines)
+        ts_pattern = re.compile(
+            r"((?:\d{1,2}:)?\d{2}:\d{2}[.,]\d{2,3})\s*-->\s*((?:\d{1,2}:)?\d{2}:\d{2}[.,]\d{2,3})"
+        )
+        while i < n:
+            m = ts_pattern.search(lines[i])
+            if m:
+                start_sec = _parse_ts_str(m.group(1))
+                end_sec = _parse_ts_str(m.group(2))
+                dur_sec = max(0.5, end_sec - start_sec)
+                i += 1
+                text_lines = []
+                while i < n and lines[i].strip() and not ts_pattern.search(lines[i]):
+                    line_clean = lines[i].strip()
+                    if not line_clean.isdigit():
+                        text_lines.append(line_clean)
+                    i += 1
+                raw_cue = " ".join(text_lines)
+                # Strip VTT inline tags like <00:00:01.200><c>word</c>
+                raw_cue = re.sub(r"<[^>]+>", "", raw_cue)
+                raw_cue = html_lib.unescape(raw_cue).strip()
+                raw_cue = re.sub(r"\s+", " ", raw_cue)
+                if raw_cue:
+                    if segments and segments[-1]["text"] == raw_cue:
+                        pass
+                    elif segments and raw_cue.startswith(segments[-1]["text"]) and (start_sec - segments[-1]["start"]) < 4.0:
+                        segments[-1]["text"] = raw_cue
+                    else:
+                        segments.append({
+                            "start": round(start_sec, 2),
+                            "duration": round(dur_sec, 2),
+                            "timestamp": _fmt_ts(start_sec),
+                            "text": raw_cue,
+                        })
+            else:
+                i += 1
+        if segments:
+            return segments
+
+    # 3. XML / TTML / srv1 / srv3
+    if "<text" in stripped or "<p " in stripped:
+        for m in re.finditer(r'<(?:text|p)\b([^>]*)>(.*?)</(?:text|p)>', stripped, re.S | re.I):
+            attrs, inner = m.group(1), m.group(2)
+            txt = html_lib.unescape(re.sub(r"<[^>]+>", " ", inner)).strip()
+            txt = re.sub(r"\s+", " ", txt)
+            if not txt:
+                continue
+            sm = re.search(r'\b(?:start|t|begin)=["\']([^"\']+)["\']', attrs)
+            dm = re.search(r'\b(?:dur|d)=["\']([^"\']+)["\']', attrs)
+            start_val = sm.group(1) if sm else "0"
+            dur_val = dm.group(1) if dm else "3"
+            if ":" in start_val:
+                start_sec = _parse_ts_str(start_val)
+            else:
+                val = float(re.sub(r"[^\d.]", "", start_val) or 0)
+                start_sec = val / 1000.0 if ("t=" in attrs and val > 1000) else val
+            dur_sec = float(re.sub(r"[^\d.]", "", dur_val) or 3)
+            if "d=" in attrs and dur_sec > 100:
+                dur_sec /= 1000.0
+            if segments and segments[-1]["text"] == txt:
+                continue
+            segments.append({
+                "start": round(start_sec, 2),
+                "duration": round(dur_sec, 2),
+                "timestamp": _fmt_ts(start_sec),
+                "text": txt,
+            })
+
+    return segments
+
+
+def get_transcript(url: str, lang_pref: str = "") -> dict:
+    """Extract timestamped transcript/subtitles or caption text for any video link."""
+    raw_clean = extract_clean_url(url)
+    if not raw_clean:
+        return {"error": "Invalid or empty URL provided"}
+
+    short_markers = ["youtu.be/", "vm.tiktok.com/", "vt.tiktok.com/", "fb.watch/", "t.co/", "bit.ly/", "tinyurl.com/", "/s/", "/share/"]
+    clean_url = follow_redirects(raw_clean) if any(m in raw_clean.lower() for m in short_markers) else raw_clean
+    ctx = ssl._create_unverified_context()
+    ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
+
+    # 1. Special handling for TikTok Short Drama (/shortdrama/episode/{drama_id}/{ep_num})
+    sd_fallback_notes = []
+    sd_title = ""
+    sd_author = ""
+    sd_cover = ""
+    sd_duration = "?"
+    target_extract_url = clean_url
+
+    if "tiktok.com" in clean_url.lower() and "shortdrama" in clean_url.lower():
+        sd_m = re.search(r"/shortdrama/(?:episode|series)/(\d{15,25})(?:/(\d+))?", clean_url.split("?")[0])
+        if sd_m:
+            drama_id = sd_m.group(1)
+            ep_num = int(sd_m.group(2) or 1)
+            cursor = max(0, ep_num - 1)
+            try:
+                drama_api = (
+                    f"https://www.tiktok.com/api/drama/episode/item_list/"
+                    f"?dramaID={drama_id}&cursor={cursor}&count=5&aid=1988&language=en&region=US"
+                )
+                req = urllib.request.Request(drama_api, headers={
+                    "User-Agent": ua,
+                    "Referer": clean_url,
+                    "Accept": "application/json, text/plain, */*",
+                })
+                with urllib.request.urlopen(req, timeout=10, context=ctx) as res:
+                    d_json = json.loads(res.read().decode("utf-8", errors="ignore"))
+                item_list = d_json.get("itemList") or []
+                target_item = next(
+                    (it for it in item_list if ((it.get("dramaInfo") or {}).get("DramaVideoData") or {}).get("EpisodeNumber") == ep_num),
+                    item_list[0] if item_list else None,
+                )
+                if target_item and target_item.get("id"):
+                    item_id = str(target_item["id"])
+                    author_obj = target_item.get("author") or {}
+                    unique_id = author_obj.get("uniqueId") or "tiktok"
+                    sd_author = author_obj.get("nickname") or unique_id or "TikTok Creator"
+                    drama_info = target_item.get("dramaInfo") or {}
+                    dvd = drama_info.get("DramaVideoData") or {}
+                    base_title = (
+                        drama_info.get("dramaName")
+                        or dvd.get("TranslatedDescription")
+                        or target_item.get("desc")
+                        or "TikTok Short Drama"
+                    ).strip()
+                    sd_title = f"{base_title} - Ep {ep_num}" if f"ep {ep_num}" not in base_title.lower() else base_title
+                    vid_obj = target_item.get("video") or {}
+                    sd_cover = vid_obj.get("cover") or vid_obj.get("originCover") or ""
+                    sec = int(vid_obj.get("duration") or 0)
+                    sd_duration = f"{sec // 60}:{sec % 60:02d}" if sec else "?"
+                    target_extract_url = f"https://www.tiktok.com/@{unique_id}/video/{item_id}"
+
+                    # Check if subtitleInfos or claInfo captions exist inside the episode item
+                    sub_infos = (
+                        vid_obj.get("subtitleInfos")
+                        or (vid_obj.get("claInfo") or {}).get("captionInfos")
+                        or []
+                    )
+                    if sub_infos:
+                        avail_langs = []
+                        chosen_sub = None
+                        for si in sub_infos:
+                            l_code = si.get("LanguageCodeName") or si.get("language") or "en"
+                            l_url = si.get("Url") or si.get("url")
+                            if l_url:
+                                avail_langs.append({"code": l_code, "name": l_code.upper(), "auto": False})
+                                if not chosen_sub or (lang_pref and l_code.lower().startswith(lang_pref.lower())):
+                                    chosen_sub = (l_code, l_url)
+                        if chosen_sub:
+                            s_req = urllib.request.Request(chosen_sub[1], headers={"User-Agent": ua})
+                            with urllib.request.urlopen(s_req, timeout=8, context=ctx) as sr:
+                                sub_raw = sr.read().decode("utf-8", errors="ignore")
+                            segs = _parse_subtitle_payload(sub_raw, "vtt")
+                            if segs:
+                                return {
+                                    "title": sd_title,
+                                    "uploader": sd_author,
+                                    "platform": "TikTok Short Drama",
+                                    "duration": sd_duration,
+                                    "thumbnail": sd_cover,
+                                    "language": chosen_sub[0],
+                                    "available_languages": avail_langs,
+                                    "segments": segs,
+                                    "full_text": "\n".join(s["text"] for s in segs),
+                                    "url": clean_url,
+                                }
+
+                    # Save descriptions as fallback transcript notes
+                    if dvd.get("TranslatedDescription"):
+                        sd_fallback_notes.append({"start": 0.0, "duration": 5.0, "timestamp": "00:00", "text": f"[Title / Translation] {dvd['TranslatedDescription']}"})
+                    if target_item.get("desc") and target_item.get("desc") != dvd.get("TranslatedDescription"):
+                        sd_fallback_notes.append({"start": 0.0, "duration": 5.0, "timestamp": "00:00", "text": f"[Original Caption] {target_item['desc']}"})
+                    if drama_info.get("description"):
+                        sd_fallback_notes.append({"start": 5.0, "duration": 10.0, "timestamp": "00:05", "text": f"[Synopsis] {drama_info['description']}"})
+            except Exception:
+                pass
+
+    # 2. Extract subtitles & automatic captions via yt-dlp
+    try:
+        import yt_dlp
+        opts = dict(YTDLP_COMMON_OPTS)
+        opts.update({
+            "quiet": True,
+            "no_warnings": True,
+            "noplaylist": True,
+            "skip_download": True,
+            "socket_timeout": 8,
+            "retries": 1,
+        })
+        _apply_cookies(opts, target_extract_url)
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(target_extract_url, download=False)
+
+        if info:
+            item = next((e for e in info["entries"] if e), info) if ("entries" in info and info["entries"]) else info
+            title = sd_title or item.get("title") or "Video Transcript"
+            uploader = sd_author or item.get("uploader") or item.get("channel") or item.get("creator") or "Creator"
+            thumbnail = sd_cover or item.get("thumbnail") or ""
+            dur_val = item.get("duration")
+            duration = sd_duration if sd_duration != "?" else (_fmt_ts(dur_val) if dur_val else (item.get("duration_string") or "?"))
+            platform = "TikTok Short Drama" if sd_title else (item.get("extractor_key") or "Online Video")
+
+            manual_subs = item.get("subtitles") or {}
+            auto_subs = item.get("automatic_captions") or {}
+
+            available_languages = []
+            track_map = {}  # code -> list of format dicts
+
+            # Collect manual subtitles first
+            for l_code, fmt_list in manual_subs.items():
+                if l_code == "live_chat" or not fmt_list:
+                    continue
+                l_name = fmt_list[0].get("name") or l_code
+                available_languages.append({"code": l_code, "name": l_name, "auto": False})
+                track_map[l_code] = fmt_list
+
+            # Collect top automatic captions (prioritize en, km, zh, es, fr, ja, ko, th, vi, id, plus original video lang)
+            orig_lang = (item.get("language") or "").split("-")[0].lower()
+            priority_Prefixes = ("en", "km", "kh", "zh", "id", "th", "vi", "ko", "ja", "es", "fr")
+            for l_code, fmt_list in auto_subs.items():
+                if l_code in track_map or l_code == "live_chat" or not fmt_list:
+                    continue
+                base_c = l_code.split("-")[0].lower()
+                if base_c in priority_Prefixes or base_c == orig_lang or len(available_languages) < 15:
+                    l_name = (fmt_list[0].get("name") or l_code) + " (Auto)"
+                    available_languages.append({"code": l_code, "name": l_name, "auto": True})
+                    track_map[l_code] = fmt_list
+
+            # Choose language track
+            selected_code = None
+            if lang_pref and lang_pref in track_map:
+                selected_code = lang_pref
+            elif lang_pref:
+                selected_code = next((c for c in track_map if c.lower().startswith(lang_pref.lower())), None)
+
+            if not selected_code:
+                # Prefer manual en -> manual orig -> any manual -> auto orig -> auto en -> first available
+                for cand_prefix in [
+                    lambda c: not next((x["auto"] for x in available_languages if x["code"] == c), True) and c.startswith("en"),
+                    lambda c: not next((x["auto"] for x in available_languages if x["code"] == c), True) and orig_lang and c.startswith(orig_lang),
+                    lambda c: not next((x["auto"] for x in available_languages if x["code"] == c), True),
+                    lambda c: orig_lang and c.startswith(orig_lang),
+                    lambda c: c.startswith("en"),
+                    lambda c: True,
+                ]:
+                    m_code = next((c for c in track_map if cand_prefix(c)), None)
+                    if m_code:
+                        selected_code = m_code
+                        break
+
+            if selected_code and track_map.get(selected_code):
+                fmt_list = track_map[selected_code]
+                # Prefer json3 -> vtt -> srv3 -> ttml -> srt
+                ext_order = {"json3": 0, "vtt": 1, "srv3": 2, "ttml": 3, "srv1": 4, "srt": 5}
+                sorted_fmts = sorted(fmt_list, key=lambda f: ext_order.get((f.get("ext") or "").lower(), 99))
+
+                for fmt in sorted_fmts[:3]:
+                    sub_url = fmt.get("url")
+                    sub_ext = (fmt.get("ext") or "").lower()
+                    if not sub_url:
+                        continue
+                    try:
+                        s_req = urllib.request.Request(sub_url, headers={"User-Agent": ua})
+                        with urllib.request.urlopen(s_req, timeout=8, context=ctx) as sr:
+                            sub_raw = sr.read().decode("utf-8", errors="ignore")
+                        segs = _parse_subtitle_payload(sub_raw, sub_ext)
+                        if segs:
+                            return {
+                                "title": title,
+                                "uploader": uploader,
+                                "platform": platform,
+                                "duration": duration,
+                                "thumbnail": thumbnail,
+                                "language": selected_code,
+                                "available_languages": available_languages,
+                                "segments": segs,
+                                "full_text": "\n".join(s["text"] for s in segs),
+                                "url": clean_url,
+                            }
+                    except Exception:
+                        continue
+
+            # If no timed subtitle track was found, fall back to description / caption text if present
+            desc = (item.get("description") or "").strip()
+            if desc:
+                lines = [ln.strip() for ln in desc.splitlines() if ln.strip()]
+                segs = [{"start": 0.0, "duration": 5.0, "timestamp": "00:00", "text": ln} for ln in lines]
+                return {
+                    "title": title,
+                    "uploader": uploader,
+                    "platform": platform,
+                    "duration": duration,
+                    "thumbnail": thumbnail,
+                    "language": orig_lang or "caption",
+                    "available_languages": [{"code": "caption", "name": "Video Description / Caption", "auto": False}],
+                    "segments": segs,
+                    "full_text": desc,
+                    "url": clean_url,
+                    "note": "No timed CC track found; showing video description & caption text.",
+                }
+    except Exception:
+        pass
+
+    # 3. Fallback for TikTok / Short Drama caption & synopsis when yt-dlp WAF blocks direct video page
+    if sd_fallback_notes:
+        if not sd_cover:
+            info_fallback = get_info(clean_url)
+            sd_cover = info_fallback.get("thumbnail", "")
+        return {
+            "title": sd_title or "TikTok Short Drama",
+            "uploader": sd_author or "TikTok Creator",
+            "platform": "TikTok Short Drama",
+            "duration": sd_duration,
+            "thumbnail": sd_cover,
+            "language": "caption",
+            "available_languages": [{"code": "caption", "name": "Drama Synopsis & Caption", "auto": False}],
+            "segments": sd_fallback_notes,
+            "full_text": "\n\n".join(s["text"] for s in sd_fallback_notes),
+            "url": clean_url,
+            "note": "This drama episode has hardcoded (burned-in) subtitles; showing drama title, caption & synopsis.",
+        }
+
+    # 4. General TikTok oEmbed / SSSTik caption fallback
+    if "tiktok.com" in clean_url.lower():
+        info_fallback = get_info(clean_url)
+        if not info_fallback.get("error") and info_fallback.get("title"):
+            t_text = info_fallback["title"]
+            return {
+                "title": t_text,
+                "uploader": info_fallback.get("uploader", "TikTok Creator"),
+                "platform": info_fallback.get("platform", "TikTok"),
+                "duration": info_fallback.get("duration", "?"),
+                "thumbnail": info_fallback.get("thumbnail", ""),
+                "language": "caption",
+                "available_languages": [{"code": "caption", "name": "Video Caption", "auto": False}],
+                "segments": [{"start": 0.0, "duration": 5.0, "timestamp": "00:00", "text": t_text}],
+                "full_text": t_text,
+                "url": clean_url,
+                "note": "No separate closed-caption file on this TikTok clip; showing video caption text.",
+            }
+
+    return {"error": "No transcript or closed captions (CC) found for this video link."}
+
+
+@app.route("/api/transcript", methods=["POST"])
+def api_transcript():
+    body = request.json or {}
+    url = (body.get("url") or "").strip()
+    lang = (body.get("lang") or "").strip()
+    if not url:
+        return jsonify({"error": "No URL provided"}), 400
+    print(f"\n📝 [api/transcript] Extracting transcript for: {url} (lang={lang or 'auto'})")
+    result = get_transcript(url, lang)
+    return jsonify(result)
+
+
 @app.route("/api/info", methods=["POST"])
 def api_info():
     url = request.json.get("url", "").strip()

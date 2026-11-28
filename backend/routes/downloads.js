@@ -33,6 +33,20 @@ router.post('/info', async (req, res) => {
   }
 });
 
+// POST /api/transcript — extract video transcript / subtitles
+router.post('/transcript', async (req, res) => {
+  try {
+    const { status, data } = await fetchFlaskJson(`${FLASK}/api/transcript`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(req.body),
+    });
+    res.status(status).json(data);
+  } catch (err) {
+    res.status(502).json({ error: 'Python backend unavailable: ' + err.message });
+  }
+});
+
 // POST /api/download — start download, record in DB
 router.post('/download', async (req, res) => {
   const { url, mode, quality } = req.body;

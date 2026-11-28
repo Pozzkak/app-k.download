@@ -11,6 +11,16 @@ export async function fetchInfo(url) {
   return r.json();
 }
 
+// ── Video Transcript ───────────────────────────────────────
+export async function fetchTranscript(url, lang = '') {
+  const r = await fetch(`${API}/api/transcript`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url, lang }),
+  });
+  return r.json();
+}
+
 // ── Downloads ──────────────────────────────────────────────
 export async function startDownload(url, mode, quality) {
   let reqBody = {};

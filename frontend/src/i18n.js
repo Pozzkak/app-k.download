@@ -42,8 +42,25 @@ export const translations = {
     shortDramaStep4: 'Paste that copied link here and click Verify Link!',
 
     // Nav
+    transcript:  'Transcript',
     about:       'About',
     contact:     'Contact',
+
+    // Transcript modal
+    transcriptTitle:      'Video Transcript & Subtitles',
+    transcriptSub:        'Extract timestamps, subtitles (CC), and captions from any video link',
+    transcriptPlaceholder:'Paste YouTube, TikTok, Facebook, or video link to get transcript...',
+    getTranscript:        'Get Transcript',
+    extractingTranscript: 'Extracting…',
+    withTimestamps:       'Timestamps',
+    plainText:            'Plain Text',
+    searchTranscript:     'Search in transcript…',
+    copyTranscript:       'Copy Text',
+    copied:               'Copied!',
+    downloadTxt:          'Download .TXT',
+    downloadSrt:          'Download .SRT',
+    noTranscriptYet:      'Paste any video link above and click "Get Transcript" to extract subtitles, timestamps, and text.',
+    linesCount:           'segments',
 
     // Footer
     fastDownloads: 'Ultra Fast Downloads',
@@ -120,8 +137,25 @@ export const translations = {
     shortDramaStep4: 'យកតំណនោះមកបិទភ្ជាប់ (Paste) ទីនេះ រួចចុចផ្ទៀងផ្ទាត់តំណ!',
 
     // Nav
+    transcript:  'អត្ថបទវីដេអូ',
     about:       'អំពី',
     contact:     'ទំនាក់ទំនង',
+
+    // Transcript modal
+    transcriptTitle:      'ទាញយកអត្ថបទ និងចំណងជើងរងវីដេអូ (Transcript)',
+    transcriptSub:        'ទាញយកអត្ថបទ ម៉ោងវិនាទី និង Subtitle (CC) ចេញពីតំណវីដេអូគ្រប់ប្រភេទ',
+    transcriptPlaceholder:'បិទភ្ជាប់តំណ YouTube, TikTok, Facebook ឬវីដេអូដើម្បីទាញយកអត្ថបទ...',
+    getTranscript:        'ទាញយកអត្ថបទ',
+    extractingTranscript: 'កំពុងទាញយក…',
+    withTimestamps:       'បង្ហាញម៉ោង',
+    plainText:            'អត្ថបទសុទ្ធ',
+    searchTranscript:     'ស្វែងរកពាក្យក្នុងអត្ថបទ…',
+    copyTranscript:       'ចម្លងអត្ថបទ',
+    copied:               'បានចម្លង!',
+    downloadTxt:          'ទាញយក .TXT',
+    downloadSrt:          'ទាញយក .SRT',
+    noTranscriptYet:      'សូមបិទភ្ជាប់តំណវីដេអូខាងលើ រួចចុច "ទាញយកអត្ថបទ" ដើម្បីស្រង់អត្ថបទ និង Subtitle។',
+    linesCount:           'ឃ្លា',
 
     // Footer
     fastDownloads: 'ទាញយករហ័សបំផុត',

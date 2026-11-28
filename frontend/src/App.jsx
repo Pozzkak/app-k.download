@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { Link, Loader2, Download, CheckCircle, AlertCircle, Clipboard, X, Sparkles, Film, Music, ShieldCheck, Globe, Play, Check, Share2 } from 'lucide-react';
+import { Link, Loader2, Download, CheckCircle, AlertCircle, Clipboard, X, Sparkles, Film, Music, ShieldCheck, Globe, Play, Check, Share2, FileText } from 'lucide-react';
 import { fetchInfo, startDownload, pollStatus, getDbHistory, getFileUrl } from './api';
 import Header from './components/Header';
 import Footer from './components/Footer';
@@ -95,6 +95,7 @@ export default function App() {
   const [history, setHistory] = useState([]);
   const [showPlayer, setShowPlayer] = useState(false);
   const [thumbError, setThumbError] = useState(false);
+  const [transcriptSignal, setTranscriptSignal] = useState(0);
   const historyPollRef = useRef(null);
 
   const detectedPlatform = detectPlatform(url);
@@ -244,7 +245,7 @@ export default function App() {
       </div>
 
       {/* Header */}
-      <Header />
+      <Header currentUrl={url} openTranscriptSignal={transcriptSignal} />
 
       {/* Main Container */}
       <main className="flex-1 flex flex-col items-center px-3 sm:px-6 pt-6 sm:pt-10 pb-12 sm:pb-16 z-10 w-full max-w-4xl mx-auto">
@@ -446,16 +447,26 @@ export default function App() {
                         <CheckCircle className="w-2.5 h-2.5" /> Verified
                       </span>
                     </div>
-                    {(preview.can_preview || preview.stream_url) && (
+                    <div className="flex items-center gap-1.5 flex-wrap">
                       <button
                         type="button"
-                        onClick={() => setShowPlayer(p => !p)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-pink-500/15 hover:bg-pink-500/25 border border-pink-500/30 text-pink-300 text-[11px] font-bold cursor-pointer transition-all"
+                        onClick={() => setTranscriptSignal(s => s + 1)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-purple-500/15 hover:bg-purple-500/25 border border-purple-500/30 text-purple-300 text-[11px] font-bold cursor-pointer transition-all"
                       >
-                        <Play className="w-3 h-3 fill-current" />
-                        {showPlayer ? 'Hide Preview' : 'Watch Preview'}
+                        <FileText className="w-3 h-3" />
+                        {t('transcript')}
                       </button>
-                    )}
+                      {(preview.can_preview || preview.stream_url) && (
+                        <button
+                          type="button"
+                          onClick={() => setShowPlayer(p => !p)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-pink-500/15 hover:bg-pink-500/25 border border-pink-500/30 text-pink-300 text-[11px] font-bold cursor-pointer transition-all"
+                        >
+                          <Play className="w-3 h-3 fill-current" />
+                          {showPlayer ? 'Hide Preview' : 'Watch Preview'}
+                        </button>
+                      )}
+                    </div>
                   </div>
                   <p className="font-bold text-white text-xs sm:text-sm line-clamp-2 leading-snug">{preview.title}</p>
                   <p className="text-[11px] sm:text-xs text-white/40 mt-1 font-medium truncate">
