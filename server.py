@@ -390,8 +390,25 @@ def resolve_tiktok_fallback(url: str) -> dict | None:
 
         duration = dur_str if (dur_str and dur_str != "?") else (f"{sec // 60}:{sec % 60:02d}" if sec else "?")
         thumb_out = cover or ""
-        if thumb_out and ("tikcdn.io/ssstik/" in thumb_out or "tiktokcdn" in thumb_out):
-            thumb_out = f"/api/thumb?url={urllib.parse.quote(thumb_out, safe='')}"
+        if thumb_out and thumb_out.startswith("http") and ("tikcdn.io/ssstik/" in thumb_out or "tiktokcdn" in thumb_out):
+            # Fetch thumbnail bytes server-side with required Referer and inline as base64 data URI so it never fails in browsers
+            try:
+                import base64
+                t_ref = "https://ssstik.io/" if "tikcdn.io" in thumb_out else "https://www.tiktok.com/"
+                t_req = urllib.request.Request(thumb_out, headers={
+                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
+                    "Referer": t_ref,
+                })
+                with urllib.request.urlopen(t_req, timeout=5, context=ctx) as tr:
+                    img_bytes = tr.read(512 * 1024)
+                    img_ct = tr.headers.get("Content-Type", "image/jpeg").split(";")[0].strip()
+                    if img_bytes and len(img_bytes) > 200:
+                        if "heic" in img_ct.lower() or img_bytes[:4] == b"\xff\xd8\xff\xe0":
+                            img_ct = "image/jpeg"
+                        b64_str = base64.b64encode(img_bytes).decode("ascii")
+                        thumb_out = f"data:{img_ct};base64,{b64_str}"
+            except Exception:
+                thumb_out = f"/api/thumb?url={urllib.parse.quote(thumb_out, safe='')}"
         return {
             "stream_url": stream,
             "can_preview": bool(stream),
@@ -2040,7 +2057,7 @@ def _transcribe_stream_with_whisper(stream_url: str, headers: dict = None, lang_
         req_headers["User-Agent"] = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
 
     try:
-        # 1. Stream first 75s of audio directly via FFmpeg (fast, avoids downloading huge HD video files & stays well under Nginx 60s timeout)
+        # 1. Stream first 75s of audio directly via FFmpeg with upstream headers
         ffmpeg_bin = FFMPEG_PATH or "ffmpeg"
         header_lines = "".join(f"{k}: {v}\r\n" for k, v in req_headers.items())
         cmd = [
@@ -2051,20 +2068,26 @@ def _transcribe_stream_with_whisper(stream_url: str, headers: dict = None, lang_
             "-vn", "-f", "s16le", "-ac", "1", "-acodec", "pcm_s16le", "-ar", "16000",
             "pipe:1",
         ]
-        proc = subprocess.run(cmd, capture_output=True, timeout=35)
-        if not proc.stdout or len(proc.stdout) < 16000:
+        proc = subprocess.run(cmd, capture_output=True, timeout=45)
+        if not proc.stdout or len(proc.stdout) < 8000:
             return None
 
         audio_np = np.frombuffer(proc.stdout, np.int16).flatten().astype(np.float32) / 32768.0
         if len(audio_np) < 8000:
             return None
 
-        # 3. Load cached Whisper 'tiny' model for fast CPU inference
+        # 2. Load cached Whisper 'tiny' model using a writable cache directory (works for www-data on Ubuntu)
         with _WHISPER_LOCK:
             torch.set_num_threads(os.cpu_count() or 4)
             model_name = "tiny"
+            home_cache = Path.home() / ".cache" / "whisper"
+            if (home_cache / f"{model_name}.pt").exists():
+                dl_root = str(home_cache)
+            else:
+                dl_root = os.path.join(DOWNLOAD_DIR, ".whisper_cache")
+                os.makedirs(dl_root, exist_ok=True)
             if model_name not in _WHISPER_MODEL_CACHE:
-                _WHISPER_MODEL_CACHE[model_name] = whisper.load_model(model_name)
+                _WHISPER_MODEL_CACHE[model_name] = whisper.load_model(model_name, download_root=dl_root)
             model = _WHISPER_MODEL_CACHE[model_name]
 
             transcribe_kwargs = {
