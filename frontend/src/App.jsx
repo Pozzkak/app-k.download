@@ -196,9 +196,17 @@ export default function App() {
             clearInterval(timer);
             setDownloading(false);
             const downloadUrl = st.filename ? getFileUrl(taskId) : null;
+            if (downloadUrl) {
+              const a = document.createElement('a');
+              a.href = downloadUrl;
+              a.download = st.filename || '';
+              document.body.appendChild(a);
+              a.click();
+              document.body.removeChild(a);
+            }
             setDlStatus({
               type: 'success',
-              msg: `Download complete! Saved as: ${st.filename || 'File'}`,
+              msg: `Download complete! Saving to your device (auto-removed from server).`,
               filename: st.filename,
               fileUrl: downloadUrl,
             });

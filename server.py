@@ -11,6 +11,7 @@ import sys
 import threading
 import subprocess
 import json
+import mimetypes
 from pathlib import Path
 from flask import Flask, request, jsonify, send_file, after_this_request, Response
 from flask_cors import CORS
@@ -2627,35 +2628,86 @@ def api_preview():
         return jsonify({"error": f"Preview failed: {str(e)}"}), 502
 
 
+def _safe_remove_file(filepath: str, task_id: str | None = None):
+    """Remove a downloaded file from disk immediately, retrying briefly if locked on Windows."""
+    if not filepath:
+        return
+    filename = os.path.basename(filepath)
+
+    def _mark_deleted():
+        if task_id:
+            with task_lock:
+                if task_id in tasks:
+                    tasks[task_id]["deleted"] = True
+
+    def _try_remove(remaining_retries: int = 5):
+        import time
+        for attempt in range(remaining_retries):
+            try:
+                if os.path.exists(filepath):
+                    os.remove(filepath)
+                    print(f"🗑️ Auto-deleted server file after client download: {filename}")
+                _mark_deleted()
+                return
+            except PermissionError:
+                if attempt < remaining_retries - 1:
+                    time.sleep(1)
+            except Exception as e:
+                print(f"⚠️ Cleanup error for {filename}: {e}")
+                return
+
+    try:
+        if os.path.exists(filepath):
+            os.remove(filepath)
+            print(f"🗑️ Auto-deleted server file after client download: {filename}")
+        _mark_deleted()
+    except PermissionError:
+        threading.Thread(target=_try_remove, kwargs={"remaining_retries": 5}, daemon=True).start()
+    except Exception as e:
+        print(f"⚠️ Cleanup error for {filename}: {e}")
+
+
 @app.route("/api/file/<task_id>")
 def api_file(task_id):
     with task_lock:
-        task = tasks.get(task_id)
+        task = dict(tasks.get(task_id) or {})
     if not task or task.get("status") != "done":
         return jsonify({"error": "File not ready or task not found"}), 404
 
     filepath = task.get("filepath")
-    filename = task.get("filename")
-    if not filepath or not os.path.exists(filepath):
-        return jsonify({"error": "File not found on server"}), 404
+    filename = task.get("filename") or (os.path.basename(filepath) if filepath else "download")
+    if task.get("deleted") or not filepath or not os.path.exists(filepath):
+        return jsonify({"error": "File was already downloaded and auto-removed from server."}), 410
 
-    @after_this_request
-    def remove_file(response):
-        def cleanup():
-            try:
-                # Wait 5 seconds after stream starts/finishes to ensure complete transfer
-                import time
-                time.sleep(5)
-                if os.path.exists(filepath):
-                    os.remove(filepath)
-                    print(f"🗑️ Auto-deleted server file after client download: {filename}")
-            except Exception as e:
-                print(f"⚠️ Cleanup error for {filename}: {e}")
+    file_size = os.path.getsize(filepath)
+    guessed_ct, _ = mimetypes.guess_type(filename)
+    content_type = guessed_ct or "application/octet-stream"
 
-        threading.Thread(target=cleanup, daemon=True).start()
-        return response
+    # RFC 5987 safe Content-Disposition (ASCII fallback + UTF-8 filename*)
+    ascii_fallback = re.sub(r'[^\x20-\x7E]', '_', filename).replace('"', "'").replace("\\", "_")
+    if not ascii_fallback.strip("._"):
+        ext = os.path.splitext(filename)[1] or ""
+        ascii_fallback = f"download{ext}"
+    utf8_encoded = urllib.parse.quote(filename, safe="")
+    content_disposition = f'attachment; filename="{ascii_fallback}"; filename*=UTF-8\'\'{utf8_encoded}'
 
-    return send_file(filepath, as_attachment=True, download_name=filename)
+    def stream_and_cleanup():
+        try:
+            with open(filepath, "rb") as f:
+                while True:
+                    chunk = f.read(256 * 1024)
+                    if not chunk:
+                        break
+                    yield chunk
+        finally:
+            _safe_remove_file(filepath, task_id)
+
+    headers = {
+        "Content-Disposition": content_disposition,
+        "Content-Length": str(file_size),
+        "Cache-Control": "no-store",
+    }
+    return Response(stream_and_cleanup(), status=200, content_type=content_type, headers=headers)
 
 
 _PICK_DIR_SCRIPT = """
@@ -2722,26 +2774,41 @@ def api_browse_folder():
         return jsonify({"error": f"Could not open directory browser: {str(e)}"}), 500
 
 
-def periodic_storage_cleanup():
-    """Background thread: removes temporary files older than 30 minutes to prevent filling server disk."""
+def _cleanup_stale_files(max_age_seconds: int = 300):
+    """Remove leftover files in DOWNLOAD_DIR older than max_age_seconds, skipping active downloads."""
     import time
-    while True:
+    if not os.path.exists(DOWNLOAD_DIR):
+        return
+    now = time.time()
+    active_paths = set()
+    with task_lock:
+        for t in tasks.values():
+            if t.get("status") in ("queued", "downloading") and t.get("filepath"):
+                active_paths.add(os.path.abspath(t["filepath"]))
+    for f in os.listdir(DOWNLOAD_DIR):
+        if f.startswith("."):
+            continue
+        fp = os.path.abspath(os.path.join(DOWNLOAD_DIR, f))
+        if not os.path.isfile(fp) or fp in active_paths:
+            continue
         try:
-            time.sleep(300)  # Check every 5 minutes
-            now = time.time()
-            if os.path.exists(DOWNLOAD_DIR):
-                for f in os.listdir(DOWNLOAD_DIR):
-                    fp = os.path.join(DOWNLOAD_DIR, f)
-                    if os.path.isfile(fp):
-                        # 30 minutes = 1800 seconds
-                        if now - os.path.getmtime(fp) > 1800:
-                            try:
-                                os.remove(fp)
-                                print(f"🧹 Periodic cleanup: removed stale server file {f}")
-                            except Exception:
-                                pass
+            if now - os.path.getmtime(fp) > max_age_seconds:
+                os.remove(fp)
+                print(f"🧹 Periodic cleanup: removed stale server file {f}")
         except Exception:
             pass
+
+
+def periodic_storage_cleanup():
+    """Background thread: sweeps leftover files at startup and cleans unclaimed files older than 5 minutes."""
+    import time
+    time.sleep(5)
+    while True:
+        try:
+            _cleanup_stale_files(300)
+        except Exception:
+            pass
+        time.sleep(60)
 
 threading.Thread(target=periodic_storage_cleanup, daemon=True).start()
 

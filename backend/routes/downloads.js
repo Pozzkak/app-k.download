@@ -111,6 +111,12 @@ router.get('/file/:id', async (req, res) => {
     if (ct) res.setHeader('Content-Type', ct);
     if (cl) res.setHeader('Content-Length', cl);
 
+    res.on('close', () => {
+      if (!res.writableEnded && r.body && r.body.destroy) {
+        r.body.destroy();
+      }
+    });
+
     r.body.pipe(res);
   } catch (err) {
     res.status(502).json({ error: 'Python backend unavailable: ' + err.message });
@@ -128,6 +134,12 @@ router.get('/thumb', async (req, res) => {
       const val = r.headers.get(h);
       if (val) res.setHeader(h, val);
     });
+    res.on('close', () => {
+      if (!res.writableEnded && r.body && r.body.destroy) {
+        r.body.destroy();
+      }
+    });
+
     r.body.pipe(res);
   } catch (err) {
     res.status(502).end();
@@ -147,6 +159,12 @@ router.get('/preview', async (req, res) => {
       const val = r.headers.get(h);
       if (val) res.setHeader(h, val);
     });
+    res.on('close', () => {
+      if (!res.writableEnded && r.body && r.body.destroy) {
+        r.body.destroy();
+      }
+    });
+
     r.body.pipe(res);
   } catch (err) {
     res.status(502).json({ error: 'Preview unavailable: ' + err.message });
