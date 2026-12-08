@@ -68,15 +68,10 @@ YTDLP_COMMON_OPTS = {
     "quiet": True,
     "no_warnings": True,
     "noplaylist": True,
-    "http_headers": {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36",
-        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-        "Accept-Language": "en-US,en;q=0.9",
-        "Sec-Fetch-Mode": "navigate",
-    },
 }
 if shutil.which("node"):
     YTDLP_COMMON_OPTS["js_runtimes"] = {"node": {}}
+    YTDLP_COMMON_OPTS["remote_components"] = ["ejs:github"]
 
 # ── Cookie / auth support ────────────────────────────────────────────────────
 # Place a Netscape-format cookies file at this path to bypass IP restrictions
@@ -1590,18 +1585,20 @@ def run_download(task_id: str, url: str, mode: str, quality: str):
             except Exception as primary_err:
                 print(f"❌ [yt-dlp] Download failed for {cand}: {primary_err}")
                 is_yt = "youtube.com" in cand.lower() or "youtu.be" in cand.lower()
-                if is_yt and mode != "mp3":
+                if is_yt:
                     downloaded_filepath[0] = None
                     fallback_opts = dict(ydl_opts)
-                    fallback_opts["format"] = "best[ext=mp4]/best"
-                    fallback_opts.pop("merge_output_format", None)
-                    fallback_opts.pop("postprocessors", None)
+                    fallback_opts["extractor_args"] = {"youtube": {"player_client": ["android", "web", "ios"]}}
+                    if mode != "mp3":
+                        fallback_opts["format"] = "best[ext=mp4]/best"
+                        fallback_opts.pop("merge_output_format", None)
+                        fallback_opts.pop("postprocessors", None)
                     try:
-                        print(f"🔄 [yt-dlp] Retrying YouTube progressive format for {cand}...")
+                        print(f"🔄 [yt-dlp] Retrying YouTube fallback clients for {cand} (mode={mode})...")
                         _execute_ytdlp(fallback_opts)
                         return
                     except Exception as fb_err:
-                        print(f"❌ [yt-dlp] Progressive fallback failed for {cand}: {fb_err}")
+                        print(f"❌ [yt-dlp] Fallback failed for {cand}: {fb_err}")
                         raise fb_err
                 raise primary_err
         except Exception as e:
