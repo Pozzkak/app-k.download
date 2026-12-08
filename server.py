@@ -75,6 +75,8 @@ YTDLP_COMMON_OPTS = {
         "Sec-Fetch-Mode": "navigate",
     },
 }
+if shutil.which("node"):
+    YTDLP_COMMON_OPTS["js_runtimes"] = {"node": {}}
 
 # ── Cookie / auth support ────────────────────────────────────────────────────
 # Place a Netscape-format cookies file at this path to bypass IP restrictions
@@ -1053,8 +1055,16 @@ def resolve_webpage_media(url: str, depth: int = 0) -> dict | None:
         ]:
             og_v = re.search(p, page_html, re.I)
             if og_v and og_v.group(1).startswith("http"):
-                stream_url = og_v.group(1)
-                break
+                cand_og = og_v.group(1)
+                cand_lower = cand_og.lower()
+                has_media_marker = any(m in cand_lower for m in [".mp4", ".m3u8", ".webm", ".mov", "mime_type=video"])
+                is_embed_page = (
+                    any(b in cand_lower for b in ["/embed/", "youtube.com/", "youtu.be/", "player.vimeo.com/"])
+                    or cand_lower.split("?")[0].endswith((".html", ".htm", ".php"))
+                )
+                if not is_embed_page or has_media_marker:
+                    stream_url = cand_og
+                    break
 
     # 3. Check HTML5 video & source elements
     if not stream_url:
@@ -1288,6 +1298,10 @@ def resolve_any_media(url: str) -> dict | None:
         if suno:
             return suno
 
+    # YouTube must only use yt-dlp (never generic HTML scraping)
+    if "youtube.com" in lower or "youtu.be" in lower:
+        return None
+
     # 6. Generic Web video resolver
     return resolve_webpage_media(clean)
 
@@ -1350,10 +1364,19 @@ def download_with_ffmpeg(task_id: str, stream_url: str, title: str, mode: str, q
                 retry_cmd += ["-c:v", "libx264", "-preset", "fast", "-crf", "23", "-c:a", "aac", "-movflags", "+faststart"]
             retry_cmd += ["-progress", "pipe:1", out_filepath]
 
-            proc2 = subprocess.Popen(retry_cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, cwd=DOWNLOAD_DIR)
-            proc2.wait()
-            if proc2.returncode != 0 and not os.path.exists(out_filepath):
-                raise Exception(f"FFmpeg exited with code {proc2.returncode}")
+            proc2 = subprocess.run(retry_cmd, capture_output=True, text=True, cwd=DOWNLOAD_DIR)
+            if proc2.returncode != 0 and (not os.path.exists(out_filepath) or os.path.getsize(out_filepath) == 0):
+                if os.path.exists(out_filepath) and os.path.getsize(out_filepath) == 0:
+                    try:
+                        os.remove(out_filepath)
+                    except Exception:
+                        pass
+                stderr_lines = [ln.strip() for ln in (proc2.stderr or "").splitlines() if ln.strip()]
+                last_line = stderr_lines[-1] if stderr_lines else ""
+                if proc2.returncode == 3199971767 or "invalid data found" in last_line.lower():
+                    raise Exception("Invalid or unsupported media stream (FFmpeg could not read video data)")
+                detail = f" ({last_line})" if last_line else ""
+                raise Exception(f"FFmpeg exited with code {proc2.returncode}{detail}")
 
         with task_lock:
             tasks[task_id].update({
@@ -1473,10 +1496,14 @@ def run_download(task_id: str, url: str, mode: str, quality: str):
 
             ydl_opts = dict(YTDLP_COMMON_OPTS)
             ydl_opts.update({
-                "outtmpl": os.path.join(DOWNLOAD_DIR, "%(title).150s.%(ext)s"),
+                "outtmpl": os.path.join(DOWNLOAD_DIR, "%(title).55s.%(ext)s"),
                 "progress_hooks": [progress_hook],
                 "windowsfilenames": True,
                 "format_sort": ["res", "ext:mp4:m4a", "codec:h264:m4a"],
+                "retries": 5,
+                "fragment_retries": 5,
+                "socket_timeout": 30,
+                "concurrent_fragment_downloads": 4,
             })
 
             if FFMPEG_DIR:
@@ -1511,51 +1538,72 @@ def run_download(task_id: str, url: str, mode: str, quality: str):
                     "preferedformat": "mp4",
                 }]
 
-            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                info = ydl.extract_info(cand, download=True)
-                
-                item = info
-                if "entries" in info and info["entries"]:
-                    item = next((e for e in info["entries"] if e), info)
+            def _execute_ytdlp(opts_dict):
+                with yt_dlp.YoutubeDL(opts_dict) as ydl:
+                    info = ydl.extract_info(cand, download=True)
 
-                filepath = ydl.prepare_filename(item)
-                target_ext = ".mp3" if mode == "mp3" else ".mp4"
-                base_path = os.path.splitext(filepath)[0]
-                expected_filepath = base_path + target_ext
+                    item = info
+                    if "entries" in info and info["entries"]:
+                        item = next((e for e in info["entries"] if e), info)
 
-                final_filepath = None
-                if os.path.exists(expected_filepath):
-                    final_filepath = expected_filepath
-                elif os.path.exists(filepath):
-                    final_filepath = filepath
-                elif downloaded_filepath[0] and os.path.exists(downloaded_filepath[0]):
-                    final_filepath = downloaded_filepath[0]
-                else:
-                    actual_req = item.get("requested_downloads")
-                    if actual_req and actual_req[0].get("filepath") and os.path.exists(actual_req[0].get("filepath")):
-                        final_filepath = actual_req[0].get("filepath")
+                    filepath = ydl.prepare_filename(item)
+                    target_ext = ".mp3" if mode == "mp3" else ".mp4"
+                    base_path = os.path.splitext(filepath)[0]
+                    expected_filepath = base_path + target_ext
+
+                    final_filepath = None
+                    if os.path.exists(expected_filepath):
+                        final_filepath = expected_filepath
+                    elif os.path.exists(filepath):
+                        final_filepath = filepath
+                    elif downloaded_filepath[0] and os.path.exists(downloaded_filepath[0]):
+                        final_filepath = downloaded_filepath[0]
                     else:
-                        base_name = os.path.basename(base_path)
-                        if os.path.exists(DOWNLOAD_DIR):
-                            for f in os.listdir(DOWNLOAD_DIR):
-                                if f.startswith(base_name[:30]):
-                                    candidate = os.path.join(DOWNLOAD_DIR, f)
-                                    if os.path.isfile(candidate):
-                                        final_filepath = candidate
-                                        break
+                        actual_req = item.get("requested_downloads")
+                        if actual_req and actual_req[0].get("filepath") and os.path.exists(actual_req[0].get("filepath")):
+                            final_filepath = actual_req[0].get("filepath")
+                        else:
+                            base_name = os.path.basename(base_path)
+                            if os.path.exists(DOWNLOAD_DIR):
+                                for f in os.listdir(DOWNLOAD_DIR):
+                                    if f.startswith(base_name[:30]):
+                                        candidate = os.path.join(DOWNLOAD_DIR, f)
+                                        if os.path.isfile(candidate):
+                                            final_filepath = candidate
+                                            break
 
-                if not final_filepath:
-                    final_filepath = expected_filepath
+                    if not final_filepath:
+                        final_filepath = expected_filepath
 
-                filename = os.path.basename(final_filepath)
-                with task_lock:
-                    tasks[task_id].update({
-                        "status": "done",
-                        "progress": "100%",
-                        "filename": filename,
-                        "filepath": final_filepath,
-                    })
+                    filename = os.path.basename(final_filepath)
+                    with task_lock:
+                        tasks[task_id].update({
+                            "status": "done",
+                            "progress": "100%",
+                            "filename": filename,
+                            "filepath": final_filepath,
+                        })
+
+            try:
+                _execute_ytdlp(ydl_opts)
                 return
+            except Exception as primary_err:
+                print(f"❌ [yt-dlp] Download failed for {cand}: {primary_err}")
+                is_yt = "youtube.com" in cand.lower() or "youtu.be" in cand.lower()
+                if is_yt and mode != "mp3":
+                    downloaded_filepath[0] = None
+                    fallback_opts = dict(ydl_opts)
+                    fallback_opts["format"] = "best[ext=mp4]/best"
+                    fallback_opts.pop("merge_output_format", None)
+                    fallback_opts.pop("postprocessors", None)
+                    try:
+                        print(f"🔄 [yt-dlp] Retrying YouTube progressive format for {cand}...")
+                        _execute_ytdlp(fallback_opts)
+                        return
+                    except Exception as fb_err:
+                        print(f"❌ [yt-dlp] Progressive fallback failed for {cand}: {fb_err}")
+                        raise fb_err
+                raise primary_err
         except Exception as e:
             last_err = e
             continue
