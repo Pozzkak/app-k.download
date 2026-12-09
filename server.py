@@ -1245,16 +1245,23 @@ def resolve_suno_fallback(url: str) -> dict | None:
         # If page was successfully parsed but stream is DRM-protected
         if has_drm:
             err_msg = (
-                "This Suno AI track is protected by Suno Eden DRM encryption. "
-                "Suno requires an active logged-in browser session to decrypt this track. "
-                "Save your Suno cookies to 'cookies.txt' in the app directory, or use a public Suno song link."
+                "Suno AI protects this track with Eden DRM and blocks direct CDN downloads (HTTP 403). "
+                "To download it, open the song on suno.com and click '...' (More Actions) → Download."
             )
             return _make_result("", page_title or "Suno AI Protected Track", image_url, error=err_msg)
 
-    except Exception as e:
+    except Exception:
         pass
 
-    return None
+    return _make_result(
+        "",
+        "Suno AI Track",
+        "",
+        error=(
+            "Suno AI blocks direct third-party downloads (CDN HTTP 403 / Eden DRM). "
+            "To download your track, open it on suno.com and click '...' (More Actions) → Download."
+        ),
+    )
 
 
 def resolve_any_media(url: str) -> dict | None:
@@ -1443,7 +1450,9 @@ def run_download(task_id: str, url: str, mode: str, quality: str):
         suno_res = resolve_suno_fallback(clean_url)
         if suno_res:
             if suno_res.get("error"):
-                raise RuntimeError(suno_res["error"])
+                with task_lock:
+                    tasks[task_id].update({"status": "error", "error": suno_res["error"]})
+                return
             if suno_res.get("stream_url"):
                 with resolved_cache_lock:
                     resolved_cache[clean_url] = suno_res
@@ -1791,6 +1800,8 @@ def get_info(url: str) -> dict:
     if "suno.com" in clean_url.lower() or "suno.ai" in clean_url.lower():
         suno_res = resolve_suno_fallback(clean_url)
         if suno_res:
+            if suno_res.get("error"):
+                return {"error": suno_res["error"]}
             with resolved_cache_lock:
                 resolved_cache[clean_url] = suno_res
             return suno_res
