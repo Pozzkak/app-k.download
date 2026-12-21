@@ -1,5 +1,7 @@
 // i18n.js — English & Khmer translations
 // i18n.js — English & Khmer translations for Universal Video Downloader
+const APP_VERSION = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '2.0.0';
+
 export const translations = {
   en: {
     // Hero
@@ -72,7 +74,7 @@ export const translations = {
     aboutProject:   'About Universal Downloader',
     aboutDesc:      'A powerful, ultra-fast, and private tool to verify and download videos or extract audio from YouTube, TikTok, Facebook, Instagram, Twitter/X, Reddit, Vimeo, and thousands of other websites or direct video links directly to your device. No registration or logs required.',
     techStack:      'Tech Stack',
-    version:        'Version 2.0.0 · Universal Web Downloader',
+    version:        `Version ${APP_VERSION} · Universal Web Downloader`,
     features: [
       { title: 'Universal Support',   desc: 'Download from YouTube, TikTok, Facebook, Instagram, Reddit, X, and 1000+ websites.' },
       { title: 'Instant Verification',desc: 'Live video metadata analysis, preview, and resolution extraction before download.' },
@@ -167,7 +169,7 @@ export const translations = {
     aboutProject:   'អំពីគម្រោង',
     aboutDesc:      'ឧបករណ៍ដ៏មានអានុភាព រហ័ស និងឯកជន សម្រាប់ផ្ទៀងផ្ទាត់ និងទាញយកវីដេអូ ឬបំប្លែងសំឡេងពី YouTube, TikTok, Facebook, Instagram, X, Reddit, Vimeo និងវេបសាយរាប់ពាន់ផ្សេងទៀត ឬតំណវីដេអូផ្ទាល់។',
     techStack:      'បច្ចេកវិទ្យា',
-    version:        'កំណែ 2.0.0 · ឧបករណ៍ទាញយកទូទៅ',
+    version:        `កំណែ ${APP_VERSION} · ឧបករណ៍ទាញយកទូទៅ`,
     features: [
       { title: 'គាំទ្រទូទៅ',           desc: 'ទាញយកពី YouTube, TikTok, Facebook, Instagram, Reddit, X និង 1000+ វេបសាយ។' },
       { title: 'ផ្ទៀងផ្ទាត់រហ័ស',       desc: 'វិភាគទិន្នន័យវីដេអូ មើលគំរូ និងគុណភាពរូបភាពមុនពេលទាញយក។' },
