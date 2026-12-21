@@ -1,4 +1,5 @@
 const { app, BrowserWindow, dialog, shell, Menu } = require('electron');
+const { autoUpdater } = require('electron-updater');
 const path = require('path');
 const fs = require('fs');
 const net = require('net');
@@ -286,6 +287,7 @@ async function boot() {
 
     if (mainWindow && !mainWindow.isDestroyed()) {
       await mainWindow.loadURL(`http://127.0.0.1:${apiPort}`);
+      setupAutoUpdater();
     }
   } catch (err) {
     console.error('Failed to start K-Download:', err);
@@ -294,6 +296,83 @@ async function boot() {
       app.quit();
     }
   }
+}
+
+function setupAutoUpdater() {
+  if (!app.isPackaged) return;
+
+  autoUpdater.autoDownload = false;
+  autoUpdater.autoInstallOnAppQuit = true;
+
+  autoUpdater.on('update-available', async (info) => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    const res = await dialog.showMessageBox(mainWindow, {
+      type: 'info',
+      title: 'Update Available',
+      message: `K-Download v${info.version} is available!`,
+      detail: `You are currently using v${app.getVersion()}. Would you like to download and install the update now?`,
+      buttons: ['Update Now', 'Later'],
+      defaultId: 0,
+      cancelId: 1,
+    });
+    if (res.response === 0) {
+      mainWindow.setTitle(`K-Download — Downloading v${info.version}...`);
+      autoUpdater.downloadUpdate().catch((err) => {
+        console.error('[updater] download error:', err);
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.setProgressBar(-1);
+          mainWindow.setTitle('K-Download');
+        }
+      });
+    }
+  });
+
+  autoUpdater.on('download-progress', (progress) => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    const pct = Math.max(0, Math.min(100, Math.round(progress.percent || 0)));
+    mainWindow.setProgressBar(pct / 100);
+    mainWindow.setTitle(`K-Download — Downloading update (${pct}%)...`);
+  });
+
+  autoUpdater.on('update-downloaded', async (info) => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    mainWindow.setProgressBar(-1);
+    mainWindow.setTitle('K-Download');
+
+    const res = await dialog.showMessageBox(mainWindow, {
+      type: 'info',
+      title: 'Update Ready',
+      message: `K-Download v${info.version} has been downloaded.`,
+      detail: 'Restart now to install the update automatically.',
+      buttons: ['Restart & Install Now', 'Install on Exit'],
+      defaultId: 0,
+      cancelId: 1,
+    });
+    if (res.response === 0) {
+      isQuitting = true;
+      if (expressServer) {
+        try { expressServer.close(); } catch (_) {}
+        expressServer = null;
+      }
+      stopPythonEngine();
+      autoUpdater.quitAndInstall(false, true);
+    }
+  });
+
+  autoUpdater.on('error', (err) => {
+    console.error('[updater] error:', err && err.message ? err.message : err);
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.setProgressBar(-1);
+      mainWindow.setTitle('K-Download');
+    }
+  });
+
+  // Check for updates quietly a few seconds after launch
+  setTimeout(() => {
+    autoUpdater.checkForUpdates().catch((err) => {
+      console.error('[updater] check failed:', err && err.message ? err.message : err);
+    });
+  }, 4000);
 }
 
 app.whenReady().then(boot);
