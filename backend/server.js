@@ -13,7 +13,15 @@ const app  = express();
 const PORT = process.env.PORT || 4000;
 
 // ── Middleware ───────────────────────────────────────────────────────────────
-app.use(cors({ origin: ['http://localhost:3000', 'http://localhost:3001', 'http://localhost:5000'] }));
+app.use(cors({
+  origin: [
+    'http://localhost:3000',
+    'http://localhost:3001',
+    'http://localhost:4000',
+    'http://127.0.0.1:4000',
+    'http://localhost:5000',
+  ],
+}));
 app.use(express.json());
 
 // ── Routes ───────────────────────────────────────────────────────────────────
@@ -110,50 +118,79 @@ function startPythonBackend() {
 }
 
 // ── Boot ─────────────────────────────────────────────────────────────────────
-async function start() {
+async function start(options = {}) {
   const fs = require('fs');
-  // Start Python Flask first
-  let pyProc = startPythonBackend();
+  const listenPort = options.port !== undefined ? options.port : PORT;
+  const listenHost = options.host || '0.0.0.0';
+  let pyProc = null;
 
-  // Auto-reload Python backend when server.py is modified
-  const pyScriptPath = path.resolve(__dirname, '..', 'server.py');
-  let reloadTimer = null;
-  try {
-    fs.watch(pyScriptPath, (eventType) => {
-      if (eventType === 'change') {
-        clearTimeout(reloadTimer);
-        reloadTimer = setTimeout(() => {
-          console.log('\n🔄 server.py modified, reloading Python backend...');
-          try { pyProc.kill(); } catch (_) {}
-          pyProc = startPythonBackend();
-        }, 500);
-      }
+  if (!options.skipPythonSpawn) {
+    // Start Python Flask first
+    pyProc = startPythonBackend();
+
+    // Auto-reload Python backend when server.py is modified
+    const pyScriptPath = path.resolve(__dirname, '..', 'server.py');
+    let reloadTimer = null;
+    try {
+      fs.watch(pyScriptPath, (eventType) => {
+        if (eventType === 'change') {
+          clearTimeout(reloadTimer);
+          reloadTimer = setTimeout(() => {
+            console.log('\n🔄 server.py modified, reloading Python backend...');
+            try { pyProc.kill(); } catch (_) {}
+            pyProc = startPythonBackend();
+          }, 500);
+        }
+      });
+    } catch (_) {}
+  }
+
+  // Optional static frontend serving (used by Electron desktop app & production)
+  if (options.staticDir && fs.existsSync(options.staticDir)) {
+    app.use(express.static(options.staticDir));
+    app.get(/^(?!\/api(?:\/|$)|\/health$).*/, (req, res) => {
+      res.sendFile(path.join(options.staticDir, 'index.html'));
     });
-  } catch (_) {}
+  }
 
   try {
     await db.initDb();
     console.log('✅  SQLite database ready  (ytdl.db)');
   } catch (err) {
     console.error('❌  Database init failed:', err.message);
-    process.exit(1);
+    if (require.main === module) process.exit(1);
+    throw err;
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log('');
-    console.log('┌─────────────────────────────────────────────┐');
-    console.log(`│  🚀  Node.js API running on port ${PORT}       │`);
-    console.log('│  📦  React frontend  →  http://localhost:3000 │');
-    console.log('│  🐍  Python Flask   →  http://localhost:5000  │');
-    console.log('│  🗄️   Database       →  ytdl.db (SQLite)       │');
-    console.log('└─────────────────────────────────────────────┘');
-    console.log('');
+  const server = await new Promise((resolve, reject) => {
+    const srv = app.listen(listenPort, listenHost, () => {
+      const actualPort = srv.address().port;
+      console.log('');
+      console.log('┌─────────────────────────────────────────────┐');
+      console.log(`│  🚀  Node.js API running on port ${actualPort}       │`);
+      console.log('│  📦  React frontend  →  http://localhost:3000 │');
+      console.log('│  🐍  Python Flask   →  http://localhost:5000  │');
+      console.log('│  🗄️   Database       →  ytdl.db (SQLite)       │');
+      console.log('└─────────────────────────────────────────────┘');
+      console.log('');
+      resolve(srv);
+    });
+    srv.on('error', reject);
   });
 
   // Kill Python process when Node exits
-  process.on('exit', () => { try { pyProc.kill(); } catch (_) {} });
-  process.on('SIGINT', () => { try { pyProc.kill(); } catch (_) {} process.exit(); });
-  process.on('SIGTERM', () => { try { pyProc.kill(); } catch (_) {} process.exit(); });
+  const cleanup = () => { if (pyProc) { try { pyProc.kill(); } catch (_) {} } };
+  if (require.main === module) {
+    process.on('exit', cleanup);
+    process.on('SIGINT', () => { cleanup(); process.exit(); });
+    process.on('SIGTERM', () => { cleanup(); process.exit(); });
+  }
+
+  return { server, port: server.address().port, cleanup };
 }
 
-start();
+if (require.main === module) {
+  start();
+}
+
+module.exports = { app, start };

@@ -3,7 +3,7 @@ const initSqlJs = require('sql.js');
 const path = require('path');
 const fs = require('fs');
 
-const DB_PATH = path.join(__dirname, '..', 'ytdl.db');
+const DB_PATH = process.env.KDOWNLOAD_DB_PATH || path.join(__dirname, '..', 'ytdl.db');
 let _db = null;
 let _SQL = null;
 
@@ -25,6 +25,8 @@ async function initDb() {
 
 function save() {
   if (!_db) return;
+  const dir = path.dirname(DB_PATH);
+  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
   const data = _db.export();
   fs.writeFileSync(DB_PATH, Buffer.from(data));
 }

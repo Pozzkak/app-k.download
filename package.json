@@ -1,0 +1,78 @@
+{
+  "name": "k-download",
+  "productName": "K-Download",
+  "version": "1.0.0",
+  "description": "K-Download Universal Video Downloader for Windows",
+  "author": "Pozzkak",
+  "license": "MIT",
+  "main": "electron/main.js",
+  "scripts": {
+    "start": "electron .",
+    "build:frontend": "npm --prefix frontend run build",
+    "build:python": ".venv-build\\Scripts\\pyinstaller.exe --noconfirm --clean --onedir --noconsole --name kdownload-engine --hidden-import yt_dlp --collect-submodules yt_dlp --distpath build-resources/python --workpath build-resources/pywork --specpath build-resources server.py",
+    "build:icon": "electron electron/generate-icon.js",
+    "build:win": "npm run build:frontend && npm run build:python && electron-builder --win nsis --x64",
+    "pack:win": "electron-builder --win nsis --x64"
+  },
+  "devDependencies": {
+    "electron": "^35.1.5",
+    "electron-builder": "^26.0.12"
+  },
+  "build": {
+    "appId": "com.pozzkak.kdownload",
+    "productName": "K-Download",
+    "copyright": "Copyright © 2026 Pozzkak",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "electron/main.js",
+      "backend/**/*",
+      "!backend/.env",
+      "frontend/dist/**/*",
+      "package.json"
+    ],
+    "asarUnpack": [
+      "backend/node_modules/sql.js/**/*"
+    ],
+    "extraResources": [
+      {
+        "from": "build-resources/python/kdownload-engine",
+        "to": "python"
+      },
+      {
+        "from": "ffmpeg.exe",
+        "to": "ffmpeg.exe"
+      },
+      {
+        "from": "COOKIES_GUIDE.txt",
+        "to": "COOKIES_GUIDE.txt"
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico",
+      "artifactName": "K-Download-Setup-${version}.exe"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "K-Download",
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico",
+      "uninstallDisplayName": "K-Download",
+      "deleteAppDataOnUninstall": false
+    }
+  }
+}

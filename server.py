@@ -54,13 +54,19 @@ if not shutil.which("yt-dlp"):
         pass
 
 # Resolve ffmpeg executable absolute path
-FFMPEG_PATH = shutil.which("ffmpeg")
-if FFMPEG_PATH:
-    FFMPEG_PATH = os.path.abspath(FFMPEG_PATH)
-else:
-    # Check current directory
-    if os.path.exists("ffmpeg.exe"):
-        FFMPEG_PATH = os.path.abspath("ffmpeg.exe")
+_APP_DIR = os.path.dirname(sys.executable) if getattr(sys, "frozen", False) else os.path.dirname(os.path.abspath(__file__))
+_ENV_FFMPEG = os.environ.get("FFMPEG_PATH", "").strip()
+FFMPEG_PATH = None
+for _cand in [
+    _ENV_FFMPEG,
+    os.path.join(_APP_DIR, "ffmpeg.exe"),
+    os.path.join(_APP_DIR, "..", "ffmpeg.exe"),
+    shutil.which("ffmpeg"),
+    os.path.abspath("ffmpeg.exe") if os.path.exists("ffmpeg.exe") else None,
+]:
+    if _cand and os.path.isfile(_cand):
+        FFMPEG_PATH = os.path.abspath(_cand)
+        break
 
 FFMPEG_DIR = os.path.dirname(FFMPEG_PATH) if FFMPEG_PATH else None
 
@@ -78,7 +84,7 @@ if shutil.which("node"):
 # Place a Netscape-format cookies file at this path to bypass IP restrictions
 # (TikTok Short Drama, region-locked Facebook, Instagram login-wall, etc.)
 # Export cookies using the browser extension "Get cookies.txt LOCALLY".
-_PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
+_PROJECT_ROOT = os.environ.get("KDOWNLOAD_DATA_DIR") or _APP_DIR
 COOKIES_FILE = os.path.join(_PROJECT_ROOT, "cookies.txt")
 TIKTOK_COOKIES_FILE = os.path.join(_PROJECT_ROOT, "tiktok_cookies.txt")
 
@@ -2824,7 +2830,14 @@ def periodic_storage_cleanup():
 threading.Thread(target=periodic_storage_cleanup, daemon=True).start()
 
 
+@app.route("/health", methods=["GET"])
+def api_health():
+    return jsonify({"ok": True, "ffmpeg": bool(FFMPEG_PATH), "download_dir": DOWNLOAD_DIR})
+
+
 if __name__ == "__main__":
-    print(f"\n✅  K-Download running at: http://localhost:5000 (http://127.0.0.1:5000)")
+    host = os.environ.get("FLASK_HOST", "0.0.0.0")
+    port = int(os.environ.get("FLASK_PORT", "5000"))
+    print(f"\n✅  K-Download running at: http://{host}:{port}")
     print(f"📁  Files saved to: {DOWNLOAD_DIR}\n")
-    app.run(debug=False, host="0.0.0.0", port=5000)
+    app.run(debug=False, host=host, port=port, use_reloader=False, threaded=True)

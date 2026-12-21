@@ -40,6 +40,23 @@ router.post('/folder', async (req, res) => {
 
 // POST /api/browse_folder
 router.post('/browse_folder', async (req, res) => {
+  // When running inside Electron desktop app, use native OS folder picker
+  if (typeof global.__kdownloadBrowseFolder === 'function') {
+    try {
+      const current = db.getSetting('download_folder') || '';
+      const picked = await global.__kdownloadBrowseFolder(current);
+      if (!picked) {
+        return res.json({ folder: current, cancelled: true });
+      }
+      const data = await proxyToFlask('POST', '/api/folder', { folder: picked }, res);
+      if (!data) return;
+      if (data.folder) db.setSetting('download_folder', data.folder);
+      return res.json(data);
+    } catch (err) {
+      return res.status(500).json({ error: err.message });
+    }
+  }
+
   const data = await proxyToFlask('POST', '/api/browse_folder', null, res);
   if (!data) return;
   if (data.folder) db.setSetting('download_folder', data.folder);

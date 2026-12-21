@@ -4,7 +4,13 @@ __pycache__/
 *$py.class
 venv/
 .venv/
+.venv-build/
 env/
+
+# Desktop Build Artifacts
+build-resources/
+release/
+dist/
 
 # Node
 node_modules/
