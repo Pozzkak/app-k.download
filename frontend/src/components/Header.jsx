@@ -7,26 +7,14 @@ import { fetchTranscript } from '../api';
 /* ── K-Download Brand Logo ───────────────── */
 function KLogo({ size = 20, className = '' }) {
   return (
-    <svg
-      xmlns="http://www.w3.org/2000/svg"
+    <img
+      src="/logo.png"
+      alt="K.Download"
       width={size}
       height={size}
-      viewBox="0 0 48 48"
-      fill="none"
-      className={className}
-    >
-      <defs>
-        <linearGradient id="klogo-grad" x1="0%" y1="0%" x2="100%" y2="100%">
-          <stop offset="0%" stopColor="#ff007a" />
-          <stop offset="50%" stopColor="#a855f7" />
-          <stop offset="100%" stopColor="#6366f1" />
-        </linearGradient>
-      </defs>
-      <rect x="8" y="6" width="7" height="36" rx="3.5" fill="url(#klogo-grad)" />
-      <path d="M14 26 L29 8.5 C30.4 6.8 33 6.8 34.4 8.4 C35.8 10 35.6 12.5 34 14.1 L21 28.5 Z" fill="url(#klogo-grad)" />
-      <path d="M19 25 L32.5 40.5 C33.9 42.1 33.7 44.6 32.1 45.9 C30.6 47.1 28.2 46.8 27 45.2 L14 30 Z" fill="url(#klogo-grad)" />
-      <path d="M35 24 L38.5 28 L42 24" fill="none" stroke="url(#klogo-grad)" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
+      className={`object-cover select-none ${className}`}
+      draggable={false}
+    />
   );
 }
 
@@ -48,9 +36,9 @@ function AboutModal({ onClose }) {
         </button>
 
         <div className="flex items-center gap-3 mb-5">
-          <div className="w-10 h-10 rounded-xl flex items-center justify-center flex-shrink-0 animate-pulse-glow"
-            style={{ background: 'linear-gradient(135deg,rgba(18,24,38,0.95),rgba(30,20,55,0.95))', border: '1.5px solid rgba(121,40,202,0.4)', boxShadow: '0 0 18px rgba(121,40,202,0.25)' }}>
-            <KLogo size={22} />
+          <div className="w-10 h-10 rounded-xl overflow-hidden flex items-center justify-center flex-shrink-0 animate-pulse-glow"
+            style={{ background: '#0e0c18', border: '1.5px solid rgba(121,40,202,0.4)', boxShadow: '0 0 18px rgba(121,40,202,0.25)' }}>
+            <KLogo size={40} className="w-full h-full" />
           </div>
           <div>
             <h2 className="text-white font-extrabold text-base sm:text-lg tracking-tight">K-Download</h2>
@@ -586,9 +574,9 @@ export default function Header({ currentUrl = '', openTranscriptSignal = 0 }) {
 
             {/* Logo */}
             <div className="flex items-center gap-2 sm:gap-3">
-              <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl flex items-center justify-center flex-shrink-0 animate-pulse-glow"
-                style={{ background: 'linear-gradient(135deg,rgba(18,24,38,0.95),rgba(30,20,55,0.95))', border: '1.5px solid rgba(121,40,202,0.4)', boxShadow: '0 0 14px rgba(121,40,202,0.3)' }}>
-                <KLogo size={18} />
+              <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl overflow-hidden flex items-center justify-center flex-shrink-0 animate-pulse-glow"
+                style={{ background: '#0e0c18', border: '1.5px solid rgba(121,40,202,0.4)', boxShadow: '0 0 14px rgba(121,40,202,0.3)' }}>
+                <KLogo size={40} className="w-full h-full" />
               </div>
               <div className="flex flex-col leading-none">
                 <span className="text-white font-extrabold text-sm sm:text-base tracking-tight">K-Download</span>

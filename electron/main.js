@@ -140,6 +140,21 @@ function stopPythonEngine() {
 }
 
 function getSplashHtml() {
+  const logoCandidates = [
+    path.join(process.resourcesPath || '', 'icon.png'),
+    path.join(__dirname, '..', 'build', 'icon.png'),
+  ];
+  let logoTag = '<div class="logo">K</div>';
+  for (const p of logoCandidates) {
+    if (p && fs.existsSync(p)) {
+      try {
+        const b64 = fs.readFileSync(p).toString('base64');
+        logoTag = `<img class="logo-img" src="data:image/png;base64,${b64}" alt="K.Download" />`;
+        break;
+      } catch (_) {}
+    }
+  }
+
   return `data:text/html;charset=utf-8,${encodeURIComponent(`<!doctype html>
 <html>
 <head>
@@ -155,6 +170,11 @@ function getSplashHtml() {
     user-select: none; overflow: hidden;
   }
   .wrap { text-align: center; }
+  .logo-img {
+    width: 120px; height: 120px; margin: 0 auto 18px;
+    border-radius: 24px; display: block;
+    box-shadow: 0 14px 36px rgba(255, 0, 122, 0.3);
+  }
   .logo {
     width: 68px; height: 68px; margin: 0 auto 18px;
     border-radius: 18px;
@@ -177,8 +197,8 @@ function getSplashHtml() {
 </head>
 <body>
   <div class="wrap">
-    <div class="logo">K</div>
-    <h1>K-Download</h1>
+    ${logoTag}
+    <h1>K.Download</h1>
     <p>Starting download engine...</p>
     <div class="spinner"></div>
   </div>
@@ -188,7 +208,7 @@ function getSplashHtml() {
 
 async function createMainWindow() {
   const iconPath = app.isPackaged
-    ? path.join(process.resourcesPath, 'app.asar.unpacked', 'build', 'icon.ico')
+    ? path.join(process.resourcesPath, 'icon.ico')
     : path.join(__dirname, '..', 'build', 'icon.ico');
 
   mainWindow = new BrowserWindow({

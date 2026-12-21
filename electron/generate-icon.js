@@ -1,4 +1,4 @@
-// Renders frontend/public/favicon.svg into build/icon.png and multi-size build/icon.ico
+// Generates Windows icon (build/icon.ico, build/icon.png) and frontend logo/favicon from build/logo-source.jpg
 const { app, BrowserWindow, nativeImage } = require('electron');
 const fs = require('fs');
 const path = require('path');
@@ -32,53 +32,81 @@ function buildIcoFromPngs(pngBuffers) {
 
 app.whenReady().then(async () => {
   try {
-    const svgPath = path.resolve(__dirname, '..', 'frontend', 'public', 'favicon.svg');
-    const outDir = path.resolve(__dirname, '..', 'build');
+    const rootDir = path.resolve(__dirname, '..');
+    const srcPath = path.join(rootDir, 'build', 'logo-source.jpg');
+    const outDir = path.join(rootDir, 'build');
+    const publicDir = path.join(rootDir, 'frontend', 'public');
     fs.mkdirSync(outDir, { recursive: true });
+    fs.mkdirSync(publicDir, { recursive: true });
 
-    const svgB64 = fs.readFileSync(svgPath).toString('base64');
-    const html = `<!doctype html><html><body><canvas id="c" width="256" height="256"></canvas></body></html>`;
+    const imgB64 = fs.readFileSync(srcPath).toString('base64');
+    const html = `<!doctype html><html><body><canvas id="c" width="512" height="512"></canvas></body></html>`;
 
     const win = new BrowserWindow({
-      width: 256,
-      height: 256,
+      width: 512,
+      height: 512,
       show: false,
       webPreferences: { offscreen: true },
     });
 
     await win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
 
+    // Render rounded-square 512x512 PNG for crisp desktop icon and UI logo
     const dataUrl = await win.webContents.executeJavaScript(`
       new Promise((resolve, reject) => {
         const img = new Image();
         img.onload = () => {
           const c = document.getElementById('c');
           const ctx = c.getContext('2d');
-          ctx.clearRect(0, 0, 256, 256);
-          ctx.drawImage(img, 0, 0, 256, 256);
+          const s = 512;
+          const r = 84;
+          ctx.clearRect(0, 0, s, s);
+          ctx.save();
+          ctx.beginPath();
+          ctx.moveTo(r, 0);
+          ctx.lineTo(s - r, 0);
+          ctx.quadraticCurveTo(s, 0, s, r);
+          ctx.lineTo(s, s - r);
+          ctx.quadraticCurveTo(s, s, s - r, s);
+          ctx.lineTo(r, s);
+          ctx.quadraticCurveTo(0, s, 0, s - r);
+          ctx.lineTo(0, r);
+          ctx.quadraticCurveTo(0, 0, r, 0);
+          ctx.closePath();
+          ctx.clip();
+          ctx.drawImage(img, 0, 0, s, s);
+          ctx.restore();
           resolve(c.toDataURL('image/png'));
         };
-        img.onerror = (e) => reject(new Error('SVG load failed'));
-        img.src = 'data:image/svg+xml;base64,${svgB64}';
+        img.onerror = () => reject(new Error('Image load failed'));
+        img.src = 'data:image/jpeg;base64,${imgB64}';
       });
     `);
 
-    const png256 = Buffer.from(dataUrl.replace(/^data:image\/png;base64,/, ''), 'base64');
+    const png512 = Buffer.from(dataUrl.replace(/^data:image\/png;base64,/, ''), 'base64');
+    const baseImg = nativeImage.createFromBuffer(png512);
+
+    // Save frontend logo (512x512) and favicon (64x64)
+    fs.writeFileSync(path.join(publicDir, 'logo.png'), png512);
+    const fav64 = baseImg.resize({ width: 64, height: 64, quality: 'best' }).toPNG();
+    fs.writeFileSync(path.join(publicDir, 'favicon.png'), fav64);
+
+    // Save build/icon.png (256x256) and multi-size build/icon.ico
+    const png256 = baseImg.resize({ width: 256, height: 256, quality: 'best' }).toPNG();
     fs.writeFileSync(path.join(outDir, 'icon.png'), png256);
 
-    const baseImg = nativeImage.createFromBuffer(png256);
     const sizes = [16, 32, 48, 64, 128, 256];
     const frames = sizes.map(size => {
-      const resized = size === 256 ? baseImg : baseImg.resize({ width: size, height: size, quality: 'best' });
+      const resized = baseImg.resize({ width: size, height: size, quality: 'best' });
       return { size, buf: resized.toPNG() };
     });
 
     const icoBuf = buildIcoFromPngs(frames);
     fs.writeFileSync(path.join(outDir, 'icon.ico'), icoBuf);
-    console.log(`Generated build/icon.png (${png256.length} bytes) and build/icon.ico (${icoBuf.length} bytes)`);
+    console.log(`Generated build/icon.png (${png256.length} B), build/icon.ico (${icoBuf.length} B), frontend/public/logo.png (${png512.length} B), frontend/public/favicon.png (${fav64.length} B)`);
     app.exit(0);
   } catch (err) {
-    console.error('Failed to generate icon:', err);
+    console.error('Failed to generate icons:', err);
     app.exit(1);
   }
 });

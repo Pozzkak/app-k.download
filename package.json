@@ -48,6 +48,14 @@
       {
         "from": "COOKIES_GUIDE.txt",
         "to": "COOKIES_GUIDE.txt"
+      },
+      {
+        "from": "build/icon.ico",
+        "to": "icon.ico"
+      },
+      {
+        "from": "build/icon.png",
+        "to": "icon.png"
       }
     ],
     "win": {

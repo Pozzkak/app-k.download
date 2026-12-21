@@ -1,21 +1,16 @@
 import { Heart, Shield, Zap } from 'lucide-react';
 import { useLang } from '../LangContext';
 
-function KLogoSmall({ size = 16 }) {
+function KLogoSmall({ size = 28 }) {
   return (
-    <svg xmlns="http://www.w3.org/2000/svg" width={size} height={size} viewBox="0 0 48 48" fill="none">
-      <defs>
-        <linearGradient id="klogo-footer-grad" x1="0%" y1="0%" x2="100%" y2="100%">
-          <stop offset="0%" stopColor="#ff007a" />
-          <stop offset="50%" stopColor="#a855f7" />
-          <stop offset="100%" stopColor="#6366f1" />
-        </linearGradient>
-      </defs>
-      <rect x="8" y="6" width="7" height="36" rx="3.5" fill="url(#klogo-footer-grad)" />
-      <path d="M14 26 L29 8.5 C30.4 6.8 33 6.8 34.4 8.4 C35.8 10 35.6 12.5 34 14.1 L21 28.5 Z" fill="url(#klogo-footer-grad)" />
-      <path d="M19 25 L32.5 40.5 C33.9 42.1 33.7 44.6 32.1 45.9 C30.6 47.1 28.2 46.8 27 45.2 L14 30 Z" fill="url(#klogo-footer-grad)" />
-      <path d="M35 24 L38.5 28 L42 24" fill="none" stroke="url(#klogo-footer-grad)" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
+    <img
+      src="/logo.png"
+      alt="K.Download"
+      width={size}
+      height={size}
+      className="w-full h-full object-cover select-none"
+      draggable={false}
+    />
   );
 }
 
@@ -65,14 +60,14 @@ export default function Footer() {
           {/* Logo small */}
           <div className="flex items-center gap-2 text-white/30">
             <div
-              className="w-7 h-7 rounded-lg flex items-center justify-center flex-shrink-0"
+              className="w-7 h-7 rounded-lg overflow-hidden flex items-center justify-center flex-shrink-0"
               style={{
-                background: 'linear-gradient(135deg,rgba(18,24,38,0.95),rgba(30,20,55,0.95))',
+                background: '#0e0c18',
                 border: '1.5px solid rgba(121,40,202,0.45)',
                 boxShadow: '0 0 12px rgba(121,40,202,0.2)',
               }}
             >
-              <KLogoSmall size={15} />
+              <KLogoSmall size={28} />
             </div>
             <span className="text-xs font-extrabold tracking-tight text-white/50">K-Download</span>
           </div>
